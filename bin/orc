@@ -88,6 +88,27 @@ def session_for_surface(surface_id):
     return hs.get("sessions", {}).get(sid, {}) if sid else {}
 
 
+def session_by_name(name):
+    """Newest Claude session whose transcript's last /rename is `name`, as {sessionId, transcriptPath, cwd}, or {}.
+    The fallback when cmux has no hook record for a surface (e.g. after cmux restarts)."""
+    best = None
+    for path in Path("~/.claude/projects").expanduser().glob("*/*.jsonl"):
+        title, cwd = None, None
+        with open(path, errors="replace") as f:
+            for line in f:
+                if '"custom-title"' in line:
+                    try:
+                        title = json.loads(line).get("customTitle") or title
+                    except ValueError:
+                        pass
+                elif cwd is None and '"cwd"' in line:
+                    m = re.search(r'"cwd":"([^"]*)"', line)
+                    cwd = m.group(1) if m else None
+        if title == name and (best is None or path.stat().st_mtime > best[0]):
+            best = (path.stat().st_mtime, {"sessionId": path.stem, "transcriptPath": str(path), "cwd": cwd})
+    return best[1] if best else {}
+
+
 def session_name(sess):
     """The /rename name, read from the transcript's last custom-title entry."""
     path = sess.get("transcriptPath")
@@ -285,7 +306,7 @@ def cmd_close(a):
         name, c = find_child(orc, a.role)
     if c["status"] != "open":
         die(f"{name} is already {c['status']}")
-    sess = session_for_surface(c["surface"])
+    sess = session_for_surface(c["surface"]) or session_by_name(name)
     cwd = sess.get("cwd") or c.get("cwd")
     if not a.force:
         if cwd and os.path.isdir(cwd):
@@ -309,6 +330,11 @@ def cmd_resume(a):
     with registry() as data:
         orc_name, orc = find_orc(data, ws)
         name, c = find_child(orc, a.role)
+    if c["status"] == "closed" and not c.get("session"):
+        found = session_by_name(name)
+        with registry() as data:
+            c = data["orcs"][orc_name]["children"][name]
+            c.update(session=found.get("sessionId"), cwd=c.get("cwd") or found.get("cwd"))
     if c["status"] != "closed" or not c.get("session"):
         die(f"{name} is not a closed child with a saved session")
     claude = [os.environ.get("CMUX_AGENT_LAUNCH_EXECUTABLE", "claude"), *orc_launch_args(),
