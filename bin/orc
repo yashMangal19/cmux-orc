@@ -380,7 +380,10 @@ def cmd_spawn(a):
         orc["children"][name] = {"role": a.role, "surface": surface, "cwd": cwd, "session": None,
                                  "status": "open", "stage": None, "args": a.claude_args, "created": now(),
                                  **({"previous": old} if old else {})}
-    cmux("move-surface", "--surface", surface, "--after", last, "--focus", "false", check=False)
+    order = [s for s, _, _ in workspace_surfaces(ws)]
+    if last in order and order[order.index(last) + 1:][:1] != [surface]:
+        # Only when needed: moving a tab also brings it to the front, even with --focus false.
+        cmux("move-surface", "--surface", surface, "--after", last, "--focus", "false", check=False)
     print(f"{name}: tab opened in {orc_name} ({cwd})")
     remember_session(orc_name, name, wait_for_claude(surface, ws, name))
 
