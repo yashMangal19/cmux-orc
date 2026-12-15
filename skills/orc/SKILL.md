@@ -15,7 +15,7 @@ An Orc is one cmux workspace: the Orc's tab first, its children as tabs to the r
 | Orc | `orc spawn <Role> --cwd <dir> --brief <file or text> [-- <claude flags>]` | Opens a tab named `<Project>-<Role>`, starts Claude there with the brief. Children inherit the Orc's claude flags; flags after `--` are added, and replace the Orc's same flag. Exits 1 and prints the tab's screen if Claude did not start. |
 | Orc | `orc close <Role>` | Saves the session id, then closes the tab. Refuses on uncommitted changes in the child's cwd or when the child is waiting on the user. Works on a tab whose Claude has exited. |
 | Orc | `orc resume <Role>` | Reopens a closed child with its conversation, name and flags. |
-| Orc | `orc rename <Role>` | Gives an idle child its session name back. Use it when `orc list` says the session has another name: messages to the child miss it until then. |
+| Orc | `orc rename <Role>` | Gives an idle child its session name back. The panel's watcher also does this by itself, so use it only when a message must reach the child by name now. |
 | Both | `orc stage "<text>"` | Records what this session is doing now and shows it in the tab title (≤ 80 chars). |
 | Both | `orc list [--all]` | Live status and stage of Orcs and open children. ⚠ rows need somebody: `needs you` and `not started` (a prompt is open in the tab; tell the user), `exited` (Claude stopped; `orc close`, then `orc resume`). |
 | Both | `orc job new --to <Session> --title <text> [--task <text>]` | Writes a job file. To an Orc's child it goes to that Orc's team inbox; anything else goes to the top-level inbox. Then SendMessage the target that the job is waiting. |
@@ -36,5 +36,5 @@ A hook shows each session its new jobs when it starts and on every prompt, and p
 
 - Talk only to your Orc (SendMessage to its name). Never ask another session for work directly.
 - On a job: `orc job set <ID> taken`, work, put the result in its `## Output`, then `orc job set <ID> done` (or `blocked <reason>`). Message your Orc at each change.
-- Run `orc stage "<text>"` at each milestone: started, every meaningful step ("case 41/88"), blocked (with the reason), done.
+- Run `orc stage "<text>"` at each milestone: started, every meaningful step ("case 41/88"), blocked (with the reason), done. The user reads it in the panel, and a stage over an hour old is shown as old.
 - When finished, tell your Orc what you delivered and where, then stop. Your Orc closes the tab.

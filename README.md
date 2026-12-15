@@ -22,7 +22,7 @@ An *Orc* (orchestrator) is a Claude session that starts, closes and reopens chil
 
 ### Status sidebar: what every session is doing
 
-A right-sidebar panel lists sessions with a status dot, how long each has been in that state, and the stage it last reported (`case 41/88`). Inside an Orc you see its children. Everywhere else you see one row per Orc (`⚠ 1 need you · 4 working`) and then every independent session. Click a row to jump to that tab.
+A right-sidebar panel shows the sessions that need you first and why (a permission prompt, a question, a held message), then exited, working and idle ones. Each row has the time in that state, the stage it last reported (`case 41/88`), its tokens in context and its last commit. Inside an Orc you see its children. Everywhere else you see one row per Orc (`1 needs you: Payments`) and then every independent session. Click a row to go to its tab. cmux's left sidebar gets one summary line per Orc.
 
 ![The status sidebar inside an Orc and in the Sessions overview](assets/media/feature-sidebar.gif)
 
@@ -85,10 +85,11 @@ If you switch the right sidebar to Files, Find or Vault, run `orc pane` to bring
 | `orc stage <text>` | Record what this session is doing now (≤ 80 chars) and show it in the tab title. Works in an Orc tab or a child tab. |
 | `orc close <Role> [--force]` | Save the child's session id, then close its tab. `--force` skips the safety checks; it is meant for you, not the Orc. |
 | `orc resume <Role> [-- claude flags]` | Reopen a closed child with its conversation, name and flags. |
-| `orc rename <Role>` | Give an idle child its session name back after Claude changed it, so messages reach it by name. |
+| `orc rename [<Role>]` | Give an idle child (or the Orc) its session name back at once. The watcher also does this by itself. |
 | `orc list [--all] [--json]` | Orcs and open children with live status and stage, the ones that need you first. `--all` adds closed children and Orcs with no open tab. |
-| `orc pane` | Show the status panel in cmux's right sidebar. |
-| `orc setup [--quiet]` | Link `orc` into `~/.local/bin` and the sidebar into `~/.config/cmux/sidebars/`, then show the panel. |
+| `orc pane` | Show the status panel in cmux's right sidebar, and restart its watcher if it stopped. |
+| `orc watch [--detach\|--stop]` | The panel's background watcher. It starts by itself while Orcs are open. |
+| `orc setup [--quiet]` | Link `orc` into `~/.local/bin`, write the sidebar into `~/.config/cmux/sidebars/`, then show the panel. |
 | `orc job new --to <Session> --title <text> [--task TEXT] [--from NAME]` | Write a job file into the right inbox. |
 | `orc job set <ID> <open\|taken\|blocked\|done> [note]` | Set a job's status and append a Log line. |
 | `orc job list [--all]` | Open jobs in every inbox. |
@@ -108,8 +109,9 @@ If you switch the right sidebar to Files, Find or Vault, run `orc pane` to bring
 | Piece | Where | What it does |
 |---|---|---|
 | `orc` CLI | `bin/orc` | Drives cmux through its CLI (`new-surface`, `rename-tab`, `workspace-action`, …) and keeps the registry. |
-| Hook | `hooks/orc-hook.py` | Inbox notices on SessionStart and UserPromptSubmit. ⚠ on `AskUserQuestion` and on permission or elicitation notifications; cleared on PostToolUse, UserPromptSubmit and Stop. |
-| Sidebar | `cmux/sidebars/orc-status.js` | A cmux Custom Sidebar. Reads cmux's live workspace and agent data. Stage and ⚠ reach it through tab titles, because a sidebar cannot read files. |
+| Hook | `hooks/orc-hook.py` | Inbox notices on SessionStart and UserPromptSubmit. ⚠ on `AskUserQuestion` and on permission or elicitation notifications; cleared on PostToolUse, UserPromptSubmit and Stop. Starts the watcher, and reminds a session whose stage is over an hour old. |
+| Watcher | `bin/orc watch` | Reads Claude Code's session files every 2 seconds and writes every session's status into the sidebar file. |
+| Sidebar | `cmux/sidebars/orc-status.js` | A cmux Custom Sidebar. It cannot read files, so the watcher writes the live data into the installed copy and cmux reloads it. |
 | Skills | `skills/orc`, `skills/sessions-manager`, `skills/sessions-setup` | The rules for each role, and the first-time setup command. |
 
 Children talk to their Orc with Claude Code's `SendMessage`. The spawn prompt tells each child its name, its Orc, and to report its stage.
@@ -129,8 +131,8 @@ Each child is a full Claude Code session with its own context, so it uses tokens
 **Does it need cmux?**
 Yes. Tabs, workspace colours, pinning, the ⚠ mark and the sidebar all go through cmux. `orc init`, `spawn`, `stage`, `close`, `resume`, `rename` and `pane` stop with `not running inside a cmux terminal` outside it. `orc setup` makes its links anywhere, but shows the panel only inside cmux. The job commands only read and write files, and `orc list` works outside cmux too.
 
-**What is "waiting" versus ⚠?**
-"waiting" (orange) is cmux's status for a session that finished its turn and is idle until you type. ⚠ (red) means the session stopped in the middle of its work on a question or a permission prompt, and nothing happens until you answer. Only ⚠ means a session is blocked on you.
+**What is the difference between idle and needs you?**
+Idle (green) means the session finished its turn. Nothing is wrong, and it starts again when you or another session writes to it. Needs you (red) means it stopped at a question, a permission prompt or another dialog, or that a message to it is held for your approval. Nothing happens until you act, and the row says which it is.
 
 **Does it work on Linux or Windows?**
 No. cmux is a macOS app, and cmux-orc needs it. The CLI also uses `fcntl` file locks, which Windows does not have.
@@ -148,7 +150,7 @@ Yes. `orc close` saves the child's Claude session id before it closes the tab, a
 Yes. `orc spawn Review -- --model opus` starts that child with the Orc's own flags, for example `--permission-mode`, and `--model opus`. A flag given after `--` replaces the Orc's same flag. Flags that belong to the Orc's own session are left out: `--name`, `--resume`, `--continue`, `--session-id`, `--worktree`, `--from-pr`, `--teleport`, `--cloud` and `--remote-control`.
 
 **Why is my stage in the tab title?**
-A cmux sidebar has no file access; it can read workspace and tab data only. `orc stage "case 3/12"` renames the tab to `QA · case 3/12`, and the sidebar splits the title back into name and stage. If you rename the tab by hand, the sidebar loses the stage until the next `orc stage`.
+So you can read it on the tab itself. The panel takes the stage from orc's registry, so renaming a tab by hand does not lose it.
 
 **Does anything leave my machine?**
 No. `orc` and the hook make no network calls. They run local `cmux` and `git` commands and read and write files under `~/.agentic/sessions`. (Children are Claude sessions, so they talk to Claude as usual.)
@@ -156,8 +158,14 @@ No. `orc` and the hook make no network calls. They run local `cmux` and `git` co
 **The status panel disappeared.**
 cmux 0.64 has no button for Custom sidebars in the right sidebar's mode bar. Run `orc pane`.
 
+**How does the panel stay current?**
+cmux's own session status misses some sessions and can stay on "running" after a turn ends. So `orc watch`, one small background process, reads Claude Code's session files every 2 seconds and writes the result into the sidebar file, which cmux reloads. It starts by itself with the first Orc, stops about a minute after the last one, and installs no LaunchAgent. If it ever stops early, the panel turns grey and says so. The stage is what a session last said about itself; past an hour the panel shows how old it is, and the session gets a reminder.
+
+**Why did orc type `/rename` into a tab?**
+Claude can rename a session after its first prompt when you branch it or continue it on another account, and messages sent to the old name then miss it. The watcher types `/rename` into that tab once it is idle, its input line is empty and it is not the tab in front. A name you chose yourself stays. `orc rename <Role>` does the same at once.
+
 **How do I uninstall?**
-In Claude Code, `/plugin uninstall cmux-orc@cmux-orc`. Then remove the links that setup made, and the state if you no longer want it:
+In Claude Code, `/plugin uninstall cmux-orc@cmux-orc`. Run `orc watch --stop`, then remove the files that setup made, and the state if you no longer want it:
 
 ```
 rm ~/.local/bin/orc ~/.config/cmux/sidebars/orc-status.js
@@ -168,11 +176,9 @@ Workspace colours and pins are cmux settings; change them in cmux.
 
 ## Known limits
 
-- cmux's "waiting" status means *finished a turn*. Only the ⚠ marker means a session is blocked on you.
+- A question that a session asks in plain text, without a dialog, counts as idle: its turn is over.
 - Spawning into a folder Claude Code has not trusted yet stops the child at the trust prompt until someone answers it.
 - Hooks load when a session starts, so restart running sessions after you install.
-- `orc list` shows a child as idle when its turn is over, even if its last message asks you something in plain text.
-- Children started with cmux-orc 0.1.0 are missing from the sidebar's status. `orc list` shows them correctly; `orc close` and `orc resume` them once to bring them into the sidebar.
 - Job IDs are unique inside one inbox, not across all of them. `orc job set` uses the caller's own inbox first and refuses an ID that is still ambiguous. Give each Orc its own prefix (`orc init Shop-Orc --prefix SH`) to avoid the clash.
 - One level only. Children are tabs in the Orc's workspace; there is no nesting of Orcs inside Orcs.
 

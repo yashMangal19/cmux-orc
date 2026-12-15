@@ -26,7 +26,7 @@ To use your clone as the plugin in Claude Code, start Claude with it as a plugin
 claude --plugin-dir /path/to/cmux-orc
 ```
 
-`bin/orc setup` links `~/.local/bin/orc` and `~/.config/cmux/sidebars/orc-status.js` to your clone. That replaces any links an installed plugin made, so run it only if you want your clone to be the live copy. When a session next starts from the installed plugin, its hook links both back to the plugin.
+`bin/orc setup` links `~/.local/bin/orc` to your clone and writes `~/.config/cmux/sidebars/orc-status.js` from it. That replaces any links an installed plugin made, so run it only if you want your clone to be the live copy. When a session next starts from the installed plugin, its hook links both back to the plugin.
 
 ## Test without touching your real state
 
@@ -59,14 +59,14 @@ python3 -m unittest discover tests
 node --check cmux/sidebars/orc-status.js     # if you have node
 ```
 
-and in cmux, `cmux sidebar validate orc-status` after linking the sidebar. If you changed how children start or how their status is read, also spawn one for real and check `orc list`: the unit tests do not start Claude.
+and in cmux, `cmux sidebar validate orc-status` after `orc setup`. To try a panel change beside the live one, set `CLAUDE_ORC_SIDEBAR` to another file name in `~/.config/cmux/sidebars/` and run `bin/orc watch`. If you changed how children start or how their status is read, also spawn one for real and check `orc list`: the unit tests do not start Claude.
 
 ## Style
 
 - **Python: standard library only.** No third-party packages, no `requirements.txt`. It must run on the `python3` from Apple's Command Line Tools.
 - Keep the CLI one file. Match the code around you: short functions, a docstring where the reason is not obvious, comments only for the non-obvious.
 - Every cmux call goes through the `cmux()` helper.
-- The sidebar has no file access. Data reaches it through cmux's workspace and tab data (tab titles today).
+- The sidebar has no file access. `orc watch` replaces its `const LIVE = null;` line with live data in the installed copy; the copy in this repository stays `null`.
 - Write docs and help text in short, plain sentences. Commands and flags in the README must match `orc --help`.
 
 ## Commits and pull requests

@@ -11,11 +11,17 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - `orc spawn … -- <flags>` adds the flags to the Orc's own instead of replacing them all, so a child keeps the Orc's permission mode. Flags with several values (`--disallowedTools A B`) are passed on whole.
 - `orc spawn` and `orc resume` check that Claude started. If not, they print what the tab shows and exit 1, and the child no longer stays on "starting".
 - `orc spawn` keeps the tab you are looking at in front.
+- `orc resume` opens the right conversation after a session was copied to another account. The hook finds a renamed session's jobs.
 - `orc resume` keeps the child's session name and the flags it was spawned with.
 - `orc close` works when the child's Claude has already exited, ignores untracked files that are exact copies of committed ones, and names the files that stop it.
 
 ### Added
 
+- The status panel is live: `orc watch`, a background process that starts and stops with your Orcs, reads what every session is really doing and updates the panel within about 3 seconds. It replaces cmux's own session status, which misses sessions and can stay on "running" after a turn ends.
+- The panel puts sessions that need you first and says why: the dialog's own heading, a permission prompt, a question, or messages held for your approval. It also shows exited sessions, tokens in context and the last commit. A stage over an hour old says its age, and the session is reminded to update it.
+- If the watcher stops, the panel turns grey and says so. The hook starts it again.
+- Session names that Claude changed (after a branch or an account switch) are put back by themselves once the tab is idle.
+- One summary line per Orc in cmux's left sidebar.
 - `orc rename <Role>` gives a child its session name back after Claude changed it. `orc list` says when that is needed.
 - `orc list` counts each Orc's children by status and puts the ones that need you first. Closed children and Orcs with no open tab are now behind `--all`; `--json` has a `live` entry for each open session.
 - Unit tests: `python3 -m unittest discover tests`.
