@@ -337,6 +337,14 @@ def claude_command():
     return os.environ.get("CMUX_AGENT_LAUNCH_EXECUTABLE", "claude")
 
 
+def child_command(cwd, claude):
+    """The shell line that starts a child. A new tab does not inherit the Orc's environment, and without its
+    CLAUDE_CONFIG_DIR the child would run on another account."""
+    keep = [f"{k}={os.environ[k]}" for k in ("CLAUDE_CONFIG_DIR", "CLAUDE_ORC_HOME", "CLAUDE_ORC_SIDEBAR")
+            if os.environ.get(k)]
+    return f"cd {shlex.quote(cwd)} && " + " ".join(map(shlex.quote, [*(["env", *keep] if keep else []), *claude]))
+
+
 def wait_for_claude(surface, ws, name, seconds=15):
     """The session file once Claude runs in the tab; {} (after saying why) when it does not start."""
     deadline = time.time() + seconds
@@ -406,7 +414,7 @@ def cmd_spawn(a):
               f"Report your stage at milestones with `orc stage \"<short text>\"`. "
               + (brief or f"Wait for {orc_name} to send your task."))
     claude = [claude_command(), *child_args(a.claude_args), "-n", name, prompt]
-    command = f"cd {shlex.quote(cwd)} && " + " ".join(shlex.quote(x) for x in claude)
+    command = child_command(cwd, claude)
 
     tabs = workspace_surfaces(ws)
     pane = next((p for s, p, _ in tabs if s == sf), None)
@@ -526,7 +534,7 @@ def cmd_resume(a):
     args = a.claude_args or c.get("args") or []
     # -n again: resuming can otherwise rename the session after its first prompt.
     claude = [claude_command(), *child_args(args), "-n", name, "--resume", c["session"]]
-    command = f"cd {shlex.quote(c['cwd'] or os.getcwd())} && " + " ".join(map(shlex.quote, claude))
+    command = child_command(c["cwd"] or os.getcwd(), claude)
     pane = next((p for s, p, _ in workspace_surfaces(ws) if s == sf), None)
     out = cmux("new-surface", "--type", "terminal", "--workspace", ws,
                *(["--pane", pane] if pane else []), "--command", command, "--focus", "false")
@@ -634,10 +642,17 @@ LIST_ORDER = ["needs you", "not started", "exited", "no tab", "working", "idle",
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def other_install(target):
+    """True when this `orc` belongs to the plugin of another Claude config folder (another account on this Mac)."""
+    return "/plugins/" in str(target) and target.exists() and CLAUDE_DIR.resolve() not in target.parents
+
+
 def cmd_setup(a):
     """Link the CLI from this checkout (or plugin dir) into place, write the sidebar, then show the panel."""
     dst, src = Path("~/.local/bin/orc").expanduser(), ROOT / "bin" / "orc"
-    if dst.resolve() != src.resolve():
+    if other_install(dst.resolve()):
+        print(f"kept {dst}: it belongs to another Claude config folder. Sessions here get their own orc from the hook.")
+    elif dst.resolve() != src.resolve():
         dst.parent.mkdir(parents=True, exist_ok=True)
         if dst.is_symlink() or dst.exists():
             dst.unlink()
@@ -650,7 +665,7 @@ def cmd_setup(a):
         if str(Path("~/.local/bin").expanduser()) not in os.environ.get("PATH", "").split(":"):
             print("note: add ~/.local/bin to PATH so `orc` resolves")
         if os.environ.get("CMUX_WORKSPACE_ID"):
-            cmux("sidebar", "validate", "orc-status")
+            cmux("sidebar", "validate", SIDEBAR.stem)
             cmd_pane(a)
         else:
             print("not inside cmux: run `orc pane` from a cmux terminal to show the sidebar")
@@ -662,8 +677,8 @@ def cmd_pane(a):
     if not watching():
         write_sidebar(None)
         start_watcher()
-    cmux("right-sidebar", "set", "custom", "orc-status", "--no-focus")
-    print("right sidebar: orc-status")
+    cmux("right-sidebar", "set", "custom", SIDEBAR.stem, "--no-focus")
+    print(f"right sidebar: {SIDEBAR.stem}")
 
 
 # ---------------------------------------------------------------- watcher

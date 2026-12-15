@@ -156,7 +156,7 @@ class Hook(unittest.TestCase):
         self.assertEqual(found, ["Shop-Orc", "Shop-QA", None, None])
 
 
-class Panel(unittest.TestCase):
+class PanelWayBack(unittest.TestCase):
     def test_reopening_the_sidebar_brings_the_panel_back(self):
         self.assertTrue(orc.panel_reopened(("files", False), ("files", True)))
         self.assertFalse(orc.panel_reopened(("files", True), ("files", True)), "Files stays open while the user reads it")
@@ -182,6 +182,41 @@ class Panel(unittest.TestCase):
     def test_rows_find_their_tab_by_the_id_the_registry_holds(self):
         text = (orc.ROOT / "cmux" / "sidebars" / "orc-status.js").read_text()
         self.assertNotRegex(text, r"\b(t|tab)\.surfaceId (===|,|\])|\[t\.surfaceId\]")
+
+
+class TwoAccounts(unittest.TestCase):
+    """One Mac, two Claude config folders, each with its own plugin."""
+
+    def test_a_child_gets_the_config_folder_of_its_orc(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": "/work/my config"}):
+            os.environ.pop("CLAUDE_ORC_HOME", None), os.environ.pop("CLAUDE_ORC_SIDEBAR", None)
+            self.assertEqual(orc.child_command("/src", ["claude", "-n", "Shop-QA"]),
+                             "cd /src && env 'CLAUDE_CONFIG_DIR=/work/my config' claude -n Shop-QA")
+            del os.environ["CLAUDE_CONFIG_DIR"]
+            self.assertEqual(orc.child_command("/src", ["claude"]), "cd /src && claude")
+
+    def test_the_other_accounts_orc_link_is_kept_and_our_own_comes_first(self):
+        spec = importlib.util.spec_from_file_location("hook", orc.ROOT / "hooks" / "orc-hook.py")
+        hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            theirs = tmp / ".claude/plugins/cache/cmux-orc/cmux-orc/0.1.0/bin/orc"
+            ours = tmp / "work/claude/plugins/cache/cmux-orc/cmux-orc/0.1.1"
+            for d in (theirs.parent, ours / "bin", tmp / ".local/bin"):
+                d.mkdir(parents=True)
+            theirs.touch()
+            (tmp / ".local/bin/orc").symlink_to(theirs)
+            env = {"HOME": str(tmp), "CLAUDE_PLUGIN_ROOT": str(ours), "CLAUDE_ENV_FILE": str(tmp / "env")}
+            with mock.patch.dict(os.environ, {**env, "CLAUDE_CONFIG_DIR": str(tmp / "work/claude")}):
+                self.assertTrue(hook.use_own_orc())
+                self.assertEqual((tmp / "env").read_text(), f'export PATH={ours}/bin:"$PATH"\n')
+                with mock.patch.object(orc, "CLAUDE_DIR", tmp / "work/claude"):
+                    self.assertTrue(orc.other_install(theirs))
+                    self.assertFalse(orc.other_install(ours / "bin" / "orc"))
+            with mock.patch.dict(os.environ, env):
+                os.environ.pop("CLAUDE_CONFIG_DIR", None)
+                self.assertFalse(hook.use_own_orc(), "the link is this account's own")
 
 
 class Uncommitted(unittest.TestCase):

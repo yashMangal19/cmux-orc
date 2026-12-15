@@ -17,6 +17,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -129,11 +130,25 @@ def orc(*args):
         subprocess.run([sys.executable, str(Path(root) / "bin" / "orc"), *args], capture_output=True, timeout=5)
 
 
+def use_own_orc():
+    """Two accounts on one Mac each have this plugin, but ~/.local/bin/orc can lead to only one of them. Put this
+    session's own `orc` first for its Bash commands. True when the link belongs to the other account."""
+    root, env_file = os.environ.get("CLAUDE_PLUGIN_ROOT"), os.environ.get("CLAUDE_ENV_FILE")
+    target = Path("~/.local/bin/orc").expanduser().resolve()
+    config = Path(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude")).expanduser().resolve()
+    if not root or "/plugins/" not in str(target) or not target.exists() or config in target.parents:
+        return False
+    if env_file:
+        with open(env_file, "a") as f:
+            f.write(f'export PATH={shlex.quote(str(Path(root) / "bin"))}:"$PATH"\n')
+    return True
+
+
 def relink_plugin():
     """After a plugin update the versioned plugin dir moves; point the orc link and the sidebar at it."""
     root = os.environ.get("CLAUDE_PLUGIN_ROOT")
     link = Path("~/.local/bin/orc").expanduser()
-    sidebar = Path("~/.config/cmux/sidebars/orc-status.js").expanduser()
+    sidebar = Path(os.environ.get("CLAUDE_ORC_SIDEBAR", "~/.config/cmux/sidebars/orc-status.js")).expanduser()
     # A sidebar that is still a link is from a version before the watcher, which writes the file itself.
     if root and link.is_symlink() and (sidebar.is_symlink()
                                        or not str(link.resolve()).startswith(str(Path(root).resolve()))):
@@ -189,7 +204,8 @@ def main():
 
     if event == "SessionStart":
         state["shown"] = {}
-        relink_plugin()
+        if not use_own_orc():
+            relink_plugin()
     if event in ("PreToolUse",) and data.get("tool_name") == "AskUserQuestion":
         set_mark(state, True, name, reg)
     elif event == "Notification" and (data.get("notification_type") in BLOCKING_NOTIFICATIONS

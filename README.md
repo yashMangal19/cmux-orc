@@ -141,7 +141,10 @@ No. cmux is a macOS app, and cmux-orc needs it. The CLI also uses `fcntl` file l
 Yes. With the plugin installed, every session in cmux gets the ⚠ mark, and the sidebar's Sessions overview lists independent sessions with their status. You can name one session `Sessions-Manager` and pass jobs between independent sessions. `orc stage` works only in an Orc tab or a child tab.
 
 **Where does state live?**
-In `~/.agentic/sessions` (set `CLAUDE_ORC_HOME` to move it): `registry.json` for Orcs and children, `inbox/` for top-level jobs, `orcs/<Name>/inbox/` for each team, `state/` for the hook's per-session notes. cmux-orc also reads cmux's `~/.cmuxterm/claude-hook-sessions.json` and Claude Code's `~/.claude/sessions` to see which session runs in which tab and what it is doing; it never writes them.
+In `~/.agentic/sessions` (set `CLAUDE_ORC_HOME` to move it): `registry.json` for Orcs and children, `inbox/` for top-level jobs, `orcs/<Name>/inbox/` for each team, `state/` for the hook's per-session notes. cmux-orc also reads cmux's `~/.cmuxterm/claude-hook-sessions.json` and Claude Code's `~/.claude/sessions` (or `sessions` in `CLAUDE_CONFIG_DIR`) to see which session runs in which tab and what it is doing; it never writes them.
+
+**Can two Claude accounts on one Mac use it?**
+Yes. Install the plugin once for each Claude config folder (`CLAUDE_CONFIG_DIR`). Children start with their Orc's config folder, so they use the same account, and each session runs its own plugin's `orc`. The status comes from that folder too. To keep the two sets of Orcs apart, give the second folder its own state and panel in its `settings.json`: `"env": {"CLAUDE_ORC_HOME": "…", "CLAUDE_ORC_SIDEBAR": "~/.config/cmux/sidebars/orc-status-work.js"}`. cmux's right sidebar shows one of the two panels at a time.
 
 **Can I get a closed child back?**
 Yes. `orc close` saves the child's Claude session id before it closes the tab, and `orc resume <Role>` opens a new tab with `claude --resume <id>`. `orc close` refuses while the child's folder has uncommitted git changes or while the child waits on you. Untracked files that are exact copies of committed ones do not count. It also closes a tab whose Claude has already exited.
