@@ -233,6 +233,23 @@ def workspace_surfaces(ws):
     return res
 
 
+def place_after(ws, surface, last):
+    """Put a tab after another one in its pane, leaving the tab the user is looking at in front."""
+    tabs = workspace_surfaces(ws)
+    pane = next((p for s, p, _ in tabs if s == surface), None)
+    order = [s for s, p, _ in tabs if p == pane]
+    if last not in order or order[order.index(last) + 1:][:1] == [surface]:
+        return
+    selected = re.findall(r"surface (\S+) .*\[selected\]", cmux("tree", "--workspace", ws))
+    cmux("reorder-surface", "--surface", surface, "--after", last, "--focus", "false", check=False)
+    # cmux brings a reordered tab to the front even with --focus false; reordering the old one in place undoes that.
+    others = [s for s in order if s != surface]
+    for i, s in enumerate(others):
+        if s in selected:
+            cmux("reorder-surface", "--surface", s, *(["--after", others[i - 1]] if i else ["--index", "0"]),
+                 "--focus", "false", check=False)
+
+
 # claude flags that take one value as the next argument (`--flag value`).
 VALUE_FLAGS = {"--agent", "--agents", "--append-system-prompt", "--autocompact",
                "--debug-file", "--effort", "--environment", "--fallback-model", "--input-format",
@@ -380,10 +397,7 @@ def cmd_spawn(a):
         orc["children"][name] = {"role": a.role, "surface": surface, "cwd": cwd, "session": None,
                                  "status": "open", "stage": None, "args": a.claude_args, "created": now(),
                                  **({"previous": old} if old else {})}
-    order = [s for s, _, _ in workspace_surfaces(ws)]
-    if last in order and order[order.index(last) + 1:][:1] != [surface]:
-        # Only when needed: moving a tab also brings it to the front, even with --focus false.
-        cmux("move-surface", "--surface", surface, "--after", last, "--focus", "false", check=False)
+    place_after(ws, surface, last)
     print(f"{name}: tab opened in {orc_name} ({cwd})")
     remember_session(orc_name, name, wait_for_claude(surface, ws, name))
 

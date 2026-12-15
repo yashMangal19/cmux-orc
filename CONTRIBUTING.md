@@ -30,7 +30,7 @@ claude --plugin-dir /path/to/cmux-orc
 
 ## Test without touching your real state
 
-Point `CLAUDE_ORC_HOME` at a scratch folder. `orc` and the hook then keep their state (registry, inboxes, jobs, hook notes) only there. Two things still reach outside it: `orc setup` links into `~/.local/bin` and `~/.config/cmux/sidebars`, and the cmux commands (`init`, `spawn`, `stage`, `close`, `resume`, `pane`) act on your real cmux. They also read cmux's `~/.cmuxterm/claude-hook-sessions.json` and Claude Code transcripts, without writing them.
+Point `CLAUDE_ORC_HOME` at a scratch folder. `orc` and the hook then keep their state (registry, inboxes, jobs, hook notes) only there. Two things still reach outside it: `orc setup` links into `~/.local/bin` and `~/.config/cmux/sidebars`, and the cmux commands (`init`, `spawn`, `stage`, `close`, `resume`, `rename`, `pane`) act on your real cmux. They also read cmux's `~/.cmuxterm/claude-hook-sessions.json` and Claude Code's session files and transcripts, without writing them.
 
 ```
 export CLAUDE_ORC_HOME="$(mktemp -d)"
@@ -39,7 +39,7 @@ python3 bin/orc job set S-001 taken "on it"
 python3 bin/orc job list --all
 ```
 
-The job commands and `orc list` work outside cmux. `init`, `spawn`, `stage`, `close`, `resume` and `pane` need a cmux terminal. Try them in a cmux workspace that you use only for testing, with the same `CLAUDE_ORC_HOME`.
+The job commands and `orc list` work outside cmux. `init`, `spawn`, `stage`, `close`, `resume`, `rename` and `pane` need a cmux terminal. Try them in a cmux workspace that you use only for testing, with the same `CLAUDE_ORC_HOME`.
 
 To run the hook by hand, give it the JSON that Claude Code would send on stdin:
 
@@ -55,10 +55,11 @@ Before you open a pull request:
 
 ```
 python3 -m py_compile bin/orc hooks/orc-hook.py
+python3 -m unittest discover tests
 node --check cmux/sidebars/orc-status.js     # if you have node
 ```
 
-and in cmux, `cmux sidebar validate orc-status` after linking the sidebar.
+and in cmux, `cmux sidebar validate orc-status` after linking the sidebar. If you changed how children start or how their status is read, also spawn one for real and check `orc list`: the unit tests do not start Claude.
 
 ## Style
 

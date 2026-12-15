@@ -12,11 +12,12 @@ An Orc is one cmux workspace: the Orc's tab first, its children as tabs to the r
 | Who | Command | Does |
 |---|---|---|
 | Orc | `orc init <Name>-Orc [--adopt]` | Makes this workspace an Orc: renames, colours, pins it. `--adopt` registers tabs already in it as children. |
-| Orc | `orc spawn <Role> --cwd <dir> --brief <file or text> [-- <claude flags>]` | Opens a tab named `<Project>-<Role>`, starts Claude there with the brief. Children inherit the Orc's claude flags unless given after `--`. |
-| Orc | `orc close <Role>` | Saves the session id, then closes the tab. Refuses on uncommitted changes in the child's cwd or when the child is waiting on the user. |
-| Orc | `orc resume <Role>` | Reopens a closed child with its conversation. |
+| Orc | `orc spawn <Role> --cwd <dir> --brief <file or text> [-- <claude flags>]` | Opens a tab named `<Project>-<Role>`, starts Claude there with the brief. Children inherit the Orc's claude flags; flags after `--` are added, and replace the Orc's same flag. Exits 1 and prints the tab's screen if Claude did not start. |
+| Orc | `orc close <Role>` | Saves the session id, then closes the tab. Refuses on uncommitted changes in the child's cwd or when the child is waiting on the user. Works on a tab whose Claude has exited. |
+| Orc | `orc resume <Role>` | Reopens a closed child with its conversation, name and flags. |
+| Orc | `orc rename <Role>` | Gives an idle child its session name back. Use it when `orc list` says the session has another name: messages to the child miss it until then. |
 | Both | `orc stage "<text>"` | Records what this session is doing now and shows it in the tab title (≤ 80 chars). |
-| Both | `orc list` | Orcs, children, status, stage. |
+| Both | `orc list [--all]` | Live status and stage of Orcs and open children. ⚠ rows need somebody: `needs you` and `not started` (a prompt is open in the tab; tell the user), `exited` (Claude stopped; `orc close`, then `orc resume`). |
 | Both | `orc job new --to <Session> --title <text> [--task <text>]` | Writes a job file. To an Orc's child it goes to that Orc's team inbox; anything else goes to the top-level inbox. Then SendMessage the target that the job is waiting. |
 | Both | `orc job set <ID> <taken\|blocked\|done> [note]` | Sets the job's status and appends a Log line. |
 | Both | `orc job list [--all]` | Open jobs in every inbox. |

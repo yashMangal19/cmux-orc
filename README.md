@@ -52,12 +52,12 @@ A job is a Markdown file with a header (`id`, `status`, `from`, `to`) and Task /
 
    ```
    orc spawn QA --cwd ~/shop --brief "Run the checkout smoke cases"
-   orc list                     # Orcs, children, status, stage
+   orc list                     # who is working, idle, waiting on you or exited
    orc close QA                 # refuses on uncommitted changes or while QA waits on you
    orc resume QA                # reopens the same conversation in a new tab
    ```
 
-   `--brief` takes a file path or text. Flags after `--` go to `claude` for that child, for example `orc spawn QA -- --model sonnet`. With no `--`, a child gets the Orc's own `claude` flags.
+   `--brief` takes a file path or text. A child gets the Orc's own `claude` flags. Flags after `--` are added for that child, for example `orc spawn QA -- --model sonnet`; a flag given there replaces the Orc's same flag.
 4. Children report progress, which shows in their tab title and in the sidebar:
 
    ```
@@ -81,11 +81,12 @@ If you switch the right sidebar to Files, Find or Vault, run `orc pane` to bring
 | Command | Does |
 |---|---|
 | `orc init <Name>-Orc [--colour C] [--adopt] [--inbox DIR] [--prefix P]` | Make the current cmux workspace an Orc: rename, colour, pin. `--inbox` uses an existing team inbox folder; `--prefix` sets its job-ID prefix (default `J`). |
-| `orc spawn <Role> [--cwd DIR] [--brief FILE\|TEXT] [-- claude flags]` | Open a tab named `<Project>-<Role>` and start Claude there with the brief. |
+| `orc spawn <Role> [--cwd DIR] [--brief FILE\|TEXT] [-- claude flags]` | Open a tab named `<Project>-<Role>` and start Claude there with the brief. Says so if Claude does not start. |
 | `orc stage <text>` | Record what this session is doing now (≤ 80 chars) and show it in the tab title. Works in an Orc tab or a child tab. |
 | `orc close <Role> [--force]` | Save the child's session id, then close its tab. `--force` skips the safety checks; it is meant for you, not the Orc. |
-| `orc resume <Role>` | Reopen a closed child with its conversation. |
-| `orc list [--json]` | Orcs, children, status, stage. |
+| `orc resume <Role> [-- claude flags]` | Reopen a closed child with its conversation, name and flags. |
+| `orc rename <Role>` | Give an idle child its session name back after Claude changed it, so messages reach it by name. |
+| `orc list [--all] [--json]` | Orcs and open children with live status and stage, the ones that need you first. `--all` adds closed children and Orcs with no open tab. |
 | `orc pane` | Show the status panel in cmux's right sidebar. |
 | `orc setup [--quiet]` | Link `orc` into `~/.local/bin` and the sidebar into `~/.config/cmux/sidebars/`, then show the panel. |
 | `orc job new --to <Session> --title <text> [--task TEXT] [--from NAME]` | Write a job file into the right inbox. |
@@ -126,7 +127,7 @@ Children talk to their Orc with Claude Code's `SendMessage`. The spawn prompt te
 Each child is a full Claude Code session with its own context, so it uses tokens like any session you start yourself. That is why the `orc` skill tells the Orc to ask you before every `orc spawn`. Close children when their work is checked; `orc resume` brings one back if you need it again.
 
 **Does it need cmux?**
-Yes. Tabs, workspace colours, pinning, the ⚠ mark and the sidebar all go through cmux. `orc init`, `spawn`, `stage`, `close`, `resume` and `pane` stop with `not running inside a cmux terminal` outside it. `orc setup` makes its links anywhere, but shows the panel only inside cmux. The job commands and `orc list` only read and write files.
+Yes. Tabs, workspace colours, pinning, the ⚠ mark and the sidebar all go through cmux. `orc init`, `spawn`, `stage`, `close`, `resume`, `rename` and `pane` stop with `not running inside a cmux terminal` outside it. `orc setup` makes its links anywhere, but shows the panel only inside cmux. The job commands only read and write files, and `orc list` works outside cmux too.
 
 **What is "waiting" versus ⚠?**
 "waiting" (orange) is cmux's status for a session that finished its turn and is idle until you type. ⚠ (red) means the session stopped in the middle of its work on a question or a permission prompt, and nothing happens until you answer. Only ⚠ means a session is blocked on you.
@@ -138,13 +139,13 @@ No. cmux is a macOS app, and cmux-orc needs it. The CLI also uses `fcntl` file l
 Yes. With the plugin installed, every session in cmux gets the ⚠ mark, and the sidebar's Sessions overview lists independent sessions with their status. You can name one session `Sessions-Manager` and pass jobs between independent sessions. `orc stage` works only in an Orc tab or a child tab.
 
 **Where does state live?**
-In `~/.agentic/sessions` (set `CLAUDE_ORC_HOME` to move it): `registry.json` for Orcs and children, `inbox/` for top-level jobs, `orcs/<Name>/inbox/` for each team, `state/` for the hook's per-session notes. cmux-orc also reads cmux's `~/.cmuxterm/claude-hook-sessions.json` to map tabs to Claude sessions; it never writes it.
+In `~/.agentic/sessions` (set `CLAUDE_ORC_HOME` to move it): `registry.json` for Orcs and children, `inbox/` for top-level jobs, `orcs/<Name>/inbox/` for each team, `state/` for the hook's per-session notes. cmux-orc also reads cmux's `~/.cmuxterm/claude-hook-sessions.json` and Claude Code's `~/.claude/sessions` to see which session runs in which tab and what it is doing; it never writes them.
 
 **Can I get a closed child back?**
-Yes. `orc close` saves the child's Claude session id before it closes the tab, and `orc resume <Role>` opens a new tab with `claude --resume <id>`. `orc close` refuses while the child's folder has uncommitted git changes or while the child waits on you.
+Yes. `orc close` saves the child's Claude session id before it closes the tab, and `orc resume <Role>` opens a new tab with `claude --resume <id>`. `orc close` refuses while the child's folder has uncommitted git changes or while the child waits on you. Untracked files that are exact copies of committed ones do not count. It also closes a tab whose Claude has already exited.
 
 **Can a child use different Claude flags from the Orc?**
-Yes. Anything after `--` goes to that child's `claude` command: `orc spawn Review -- --model opus`. With no `--`, the child gets the Orc's own flags, for example `--permission-mode` or `--model` and their values. Flags that belong to the Orc's own session are left out: `--name`, `--resume`, `--continue`, `--session-id`, `--worktree`, `--from-pr`, `--teleport`, `--cloud` and `--remote-control`.
+Yes. `orc spawn Review -- --model opus` starts that child with the Orc's own flags, for example `--permission-mode`, and `--model opus`. A flag given after `--` replaces the Orc's same flag. Flags that belong to the Orc's own session are left out: `--name`, `--resume`, `--continue`, `--session-id`, `--worktree`, `--from-pr`, `--teleport`, `--cloud` and `--remote-control`.
 
 **Why is my stage in the tab title?**
 A cmux sidebar has no file access; it can read workspace and tab data only. `orc stage "case 3/12"` renames the tab to `QA · case 3/12`, and the sidebar splits the title back into name and stage. If you rename the tab by hand, the sidebar loses the stage until the next `orc stage`.
@@ -170,7 +171,8 @@ Workspace colours and pins are cmux settings; change them in cmux.
 - cmux's "waiting" status means *finished a turn*. Only the ⚠ marker means a session is blocked on you.
 - Spawning into a folder Claude Code has not trusted yet stops the child at the trust prompt until someone answers it.
 - Hooks load when a session starts, so restart running sessions after you install.
-- `orc list` shows "needs you" from cmux's last hook event and from whether the session's last message ends in `?`. The sidebar's ⚠ is the more exact signal.
+- `orc list` shows a child as idle when its turn is over, even if its last message asks you something in plain text.
+- Children started with cmux-orc 0.1.0 are missing from the sidebar's status. `orc list` shows them correctly; `orc close` and `orc resume` them once to bring them into the sidebar.
 - Job IDs are unique inside one inbox, not across all of them. `orc job set` uses the caller's own inbox first and refuses an ID that is still ambiguous. Give each Orc its own prefix (`orc init Shop-Orc --prefix SH`) to avoid the clash.
 - One level only. Children are tabs in the Orc's workspace; there is no nesting of Orcs inside Orcs.
 
