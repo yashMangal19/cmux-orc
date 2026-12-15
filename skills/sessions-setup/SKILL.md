@@ -12,4 +12,4 @@ Then tell the user:
 - Restart running Claude sessions so they load the plugin's hooks.
 - Make a session an Orc: `/rename <Name>-Orc`, then `orc init <Name>-Orc`.
 - Name one session `Sessions-Manager` to route work between Orcs and independent sessions.
-- `orc pane` brings the status panel back if the right sidebar shows Files, Find or Vault.
+- If the right sidebar shows Files, Find or Vault, the user presses ⌘⌥B twice to get the status panel back. `orc pane` does the same.

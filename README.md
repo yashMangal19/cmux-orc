@@ -74,7 +74,7 @@ A job is a Markdown file with a header (`id`, `status`, `from`, `to`) and Task /
 
    A job for an Orc's child goes into that Orc's team inbox (IDs `J-001`, …). Any other job goes into the top-level inbox (IDs `S-001`, …), which `Sessions-Manager` runs.
 
-If you switch the right sidebar to Files, Find or Vault, run `orc pane` to bring the status panel back.
+If you switch the right sidebar to Files, Find or Vault, press ⌘⌥B twice to bring the status panel back.
 
 ## Commands
 
@@ -156,7 +156,7 @@ So you can read it on the tab itself. The panel takes the stage from orc's regis
 No. `orc` and the hook make no network calls. They run local `cmux` and `git` commands and read and write files under `~/.agentic/sessions`. (Children are Claude sessions, so they talk to Claude as usual.)
 
 **The status panel disappeared.**
-cmux 0.64 has no button for Custom sidebars in the right sidebar's mode bar. Run `orc pane`.
+cmux has no button yet that leads from Files, Find or Vault back to a custom sidebar ([cmux issue 14025](https://github.com/manaflow-ai/cmux/issues/14025)). Hide the right sidebar and show it again (⌘⌥B twice, or the ✕ and then ⌘⌥B): it opens on the panel. `orc pane` does the same.
 
 **How does the panel stay current?**
 cmux's own session status misses some sessions and can stay on "running" after a turn ends. So `orc watch`, one small background process, reads Claude Code's session files every 2 seconds and writes the result into the sidebar file, which cmux reloads. It starts by itself with the first Orc, stops about a minute after the last one, and installs no LaunchAgent. If it ever stops early, the panel turns grey and says so. The stage is what a session last said about itself; past an hour the panel shows how old it is, and the session gets a reminder.

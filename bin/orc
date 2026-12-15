@@ -657,7 +657,7 @@ def cmd_setup(a):
 
 
 def cmd_pane(a):
-    # cmux 0.64 has no Custom button in the right sidebar's mode bar, so this is the way back.
+    # cmux has no Custom button in the right sidebar's mode bar yet (cmux issue 14025); see also panel_reopened.
     here()
     if not watching():
         write_sidebar(None)
@@ -943,6 +943,39 @@ def steady(live):
     return {sf: [r.get(k) for k in ("st", "why", "stage", "name", "role")] for sf, r in live["tabs"].items()}, live["orcs"]
 
 
+def right_sidebar():
+    """(mode, visible) of cmux's right sidebar, or None. Through the CLI: cmux refuses its socket to a detached process."""
+    try:
+        d = json.loads(cmux("right-sidebar", "mode", check=False))
+        return d["mode"], d["visible"]
+    except (KeyError, ValueError, TypeError):
+        return None
+
+
+def panel_reopened(before, after):
+    """cmux 0.64 and 0.65 have no button that leads from Files, Find or Vault back to a custom sidebar. So when the user
+    hides the right sidebar and shows it again, it opens on the panel. Another mode than before was picked on purpose."""
+    return bool(before and after and not before[1] and after[1] and before[0] == after[0] != "custom-sidebar")
+
+
+def rest(before):
+    """Wait for the next look, and meanwhile bring the panel back when the right sidebar is reopened."""
+    end = time.time() + WATCH_EVERY
+    while True:
+        after = right_sidebar()
+        if panel_reopened(before, after):
+            cmux("right-sidebar", "set", "custom", SIDEBAR.stem, "--no-focus", check=False)
+            after = right_sidebar()
+        before = after or before
+        # Each check costs about 16 ms of CPU, so look often only while another mode shows: it may be hidden any moment.
+        away = before and before[0] != "custom-sidebar"
+        pause = (0.4 if before[1] else 0.8) if away else WATCH_EVERY
+        left = end - time.time()
+        if left <= 0:
+            return before
+        time.sleep(min(pause, left))
+
+
 def cmd_watch(a):
     if a.detach:
         if not watching():
@@ -962,6 +995,7 @@ def cmd_watch(a):
     sources = [Path(__file__).resolve(), ROOT / "cmux" / "sidebars" / "orc-status.js"]
     version = [f.stat().st_mtime for f in sources]
     watcher, shown, shown_at, lines_shown, orc_seen, failed = Watcher(), None, 0, None, time.time(), 0
+    bar = right_sidebar()
     try:
         while time.time() - orc_seen < 60:
             try:
@@ -985,7 +1019,7 @@ def cmd_watch(a):
                 print(f"{now()} {type(e).__name__}: {e}", flush=True)
                 if failed > 30:
                     raise
-            time.sleep(WATCH_EVERY)
+            bar = rest(bar)
     finally:
         write_sidebar(None)
         if lines_shown:

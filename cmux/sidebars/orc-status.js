@@ -60,18 +60,19 @@ function sessionEntry(id, r, more) {
   return e;
 }
 
+// orc's registry holds the id that cmux puts in CMUX_SURFACE_ID. Here that is `tab.id`; `tab.surfaceId` is another id.
 function orcEntries(w) {
   const out = [];
   const tabs = w.tabs ?? [];
   const live = LIVE?.orcs?.[w.id];
   const head = live ? LIVE.tabs[live.orc] : null;
-  const kids = (live?.kids ?? []).map((sf) => ({ sf, r: LIVE.tabs[sf], tab: tabs.find((t) => t.surfaceId === sf) }));
+  const kids = (live?.kids ?? []).map((sf) => ({ sf, r: LIVE.tabs[sf], tab: tabs.find((t) => t.id === sf) }));
   out.push({ key: "t:" + w.id, kind: "title", text: w.title, sub: head?.stage ?? splitTitle(tabs[0]?.title).stage, color: w.color });
   if (!live) {
     // No watcher data: show the tabs and say nothing about their state rather than something that may be wrong.
     for (const tab of tabs.slice(1)) {
       const t = splitTitle(tab.title);
-      out.push(sessionEntry(tab.id, null, { name: t.name || "tab", stage: t.stage, wsId: w.id, surfaceId: tab.surfaceId, focused: tab.focused }));
+      out.push(sessionEntry(tab.id, null, { name: t.name || "tab", stage: t.stage, wsId: w.id, surfaceId: tab.id, focused: tab.focused }));
     }
     out.push({ key: "n:" + w.id, kind: "note", text: "No live status. Run `orc pane` in this Orc's tab to start it." });
     return out;
@@ -115,10 +116,10 @@ function overviewEntries(all) {
   }
   const solo = [];
   for (const w of all.filter((x) => !isOrc(x) && !isManager(x))) {
-    const tabs = (w.tabs ?? []).filter((t) => LIVE?.tabs?.[t.surfaceId]);
+    const tabs = (w.tabs ?? []).filter((t) => LIVE?.tabs?.[t.id]);
     for (const t of tabs) {
-      const r = LIVE.tabs[t.surfaceId];
-      solo.push({ r, e: sessionEntry(t.surfaceId, r, { name: splitTitle(tabs.length > 1 ? r.name || t.title : w.title).name, wsId: w.id, surfaceId: t.surfaceId, plain: true }) });
+      const r = LIVE.tabs[t.id];
+      solo.push({ r, e: sessionEntry(t.id, r, { name: splitTitle(tabs.length > 1 ? r.name || t.title : w.title).name, wsId: w.id, surfaceId: t.id, plain: true }) });
     }
   }
   if (solo.length) out.push({ key: "s:solo", kind: "section", text: "Other sessions", color: GREY });
@@ -186,13 +187,12 @@ function sessionRow(e) {
   if (first.why) lines.push(line(() => e().why, 11, () => rowColor(r())));
   if (first.stage) lines.push(line(() => (r()?.stage ? stageLine(r()) : e().stage), 11, "secondary"));
   if (first.meta) lines.push(line(() => metaLine(r()), 10, "tertiary"));
-  return VStack({ spacing: 2 }, lines)
+  return Button(null, () => jump(e()), [VStack({ spacing: 2 }, lines)
     .paddingHorizontal(10).paddingVertical(5)
     .cornerRadius(8)
     .background(() => (!stale() && groupOf(r()).id === "need" ? "#FF696126" : e().focused ? "#7f7f7f2e" : null))
     .hoverBackground("#7f7f7f24")
-    .frame({ maxWidth: "infinity" })
-    .onTap(() => jump(e()));
+    .frame({ maxWidth: "infinity" })]);
 }
 
 function orcRow(e) {
@@ -207,12 +207,11 @@ function orcRow(e) {
   if (first.why) lines.push(line(() => e().why, 11, () => (stale() ? GREY : RED)).lineLimit(2));
   if (first.counts) lines.push(line(() => e().counts, 11, "secondary"));
   if (first.stage) lines.push(line(() => stageLine(e().r), 10, "tertiary"));
-  return VStack({ spacing: 2 }, lines)
+  return Button(null, () => cmux("workspace.select", { workspace_id: e().wsId }), [VStack({ spacing: 2 }, lines)
     .paddingHorizontal(10).paddingVertical(5)
     .cornerRadius(8)
     .hoverBackground("#7f7f7f24")
-    .frame({ maxWidth: "infinity" })
-    .onTap(() => cmux("workspace.select", { workspace_id: e().wsId }));
+    .frame({ maxWidth: "infinity" })]);
 }
 
 const ROWS = { title: titleRow, counts: countsRow, section: sectionRow, note: noteRow, orc: orcRow, row: sessionRow };

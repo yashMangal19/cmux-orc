@@ -11,6 +11,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - `orc spawn … -- <flags>` adds the flags to the Orc's own instead of replacing them all, so a child keeps the Orc's permission mode. Flags with several values (`--disallowedTools A B`) are passed on whole.
 - `orc spawn` and `orc resume` check that Claude started. If not, they print what the tab shows and exit 1, and the child no longer stays on "starting".
 - `orc spawn` keeps the tab you are looking at in front.
+- A click on a child in the panel goes to its tab, the panel marks the tab you are in, and independent sessions are listed. The panel compared two different tab ids before.
 - `orc resume` opens the right conversation after a session was copied to another account. The hook finds a renamed session's jobs.
 - `orc resume` keeps the child's session name and the flags it was spawned with.
 - `orc close` works when the child's Claude has already exited, ignores untracked files that are exact copies of committed ones, and names the files that stop it.
@@ -22,6 +23,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - If the watcher stops, the panel turns grey and says so. The hook starts it again.
 - Session names that Claude changed (after a branch or an account switch) are put back by themselves once the tab is idle.
 - One summary line per Orc in cmux's left sidebar.
+- Hide and show the right sidebar (⌘⌥B twice) to get from Files, Find or Vault back to the panel.
 - `orc rename <Role>` gives a child its session name back after Claude changed it. `orc list` says when that is needed.
 - `orc list` counts each Orc's children by status and puts the ones that need you first. Closed children and Orcs with no open tab are now behind `--all`; `--json` has a `live` entry for each open session.
 - Unit tests: `python3 -m unittest discover tests`.

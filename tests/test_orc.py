@@ -156,6 +156,34 @@ class Hook(unittest.TestCase):
         self.assertEqual(found, ["Shop-Orc", "Shop-QA", None, None])
 
 
+class Panel(unittest.TestCase):
+    def test_reopening_the_sidebar_brings_the_panel_back(self):
+        self.assertTrue(orc.panel_reopened(("files", False), ("files", True)))
+        self.assertFalse(orc.panel_reopened(("files", True), ("files", True)), "Files stays open while the user reads it")
+        self.assertFalse(orc.panel_reopened(("files", False), ("find", True)), "another mode was picked on purpose")
+        self.assertFalse(orc.panel_reopened(("custom-sidebar", False), ("custom-sidebar", True)))
+        self.assertFalse(orc.panel_reopened(None, ("files", True)))
+
+    def test_the_watcher_notices_a_reopened_sidebar_between_two_looks(self):
+        seen = iter([("files", True), ("files", False), ("files", True)])
+        bar = {"now": None, "set": 0}
+
+        def cmux(*args, **_):
+            if "set" in args:
+                bar["now"], bar["set"] = ("custom-sidebar", True), bar["set"] + 1
+                return "OK"
+            mode = bar["now"] or next(seen)
+            return json.dumps({"mode": mode[0], "visible": mode[1]})
+        with mock.patch.object(orc, "cmux", cmux), mock.patch.object(orc.time, "sleep"):
+            with mock.patch.object(orc, "WATCH_EVERY", 0.05):
+                self.assertEqual(orc.rest(("custom-sidebar", True)), ("custom-sidebar", True))
+        self.assertEqual(bar["set"], 1)
+
+    def test_rows_find_their_tab_by_the_id_the_registry_holds(self):
+        text = (orc.ROOT / "cmux" / "sidebars" / "orc-status.js").read_text()
+        self.assertNotRegex(text, r"\b(t|tab)\.surfaceId (===|,|\])|\[t\.surfaceId\]")
+
+
 class Uncommitted(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
