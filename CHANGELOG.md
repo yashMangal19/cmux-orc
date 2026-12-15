@@ -13,6 +13,8 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - `orc spawn` keeps the tab you are looking at in front.
 - A click on a child in the panel goes to its tab, the panel marks the tab you are in, and independent sessions are listed. The panel compared two different tab ids before.
 - A child runs on its Orc's account: `orc spawn` and `orc resume` pass on `CLAUDE_CONFIG_DIR`. Two accounts on one Mac can each have the plugin without replacing the other's `orc`.
+- `orc close` closes the tab on cmux 0.65, which refuses while a program runs in it, and says "closed" only when the tab is gone.
+- Status also covers sessions that use another Claude config folder.
 - `orc resume` opens the right conversation after a session was copied to another account. The hook finds a renamed session's jobs.
 - `orc resume` keeps the child's session name and the flags it was spawned with.
 - `orc close` works when the child's Claude has already exited, ignores untracked files that are exact copies of committed ones, and names the files that stop it.

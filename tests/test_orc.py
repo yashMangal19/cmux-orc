@@ -1,7 +1,9 @@
 """python3 -m unittest discover tests    (no cmux needed)"""
 import base64
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -61,15 +63,16 @@ class LiveState(unittest.TestCase):
 
     def test_claude_is_matched_to_its_tab_by_environment(self):
         mine, quoted, asking = "A" * 36, "B" * 36, "C" * 36
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory(suffix=" my config") as d:
             (Path(d) / "sessions").mkdir()
             for pid in (11, 12, 13):
                 (Path(d) / "sessions" / f"{pid}.json").write_text(json.dumps({"pid": pid, "startedAt": pid}))
             procs = "11 ttys001 /x/bin/claude\n12 ?? claude\n14 ttys002 claude\n15 ttys003 vim\n"
-            env = (f"11 claude tell me about CMUX_SURFACE_ID={quoted} HOME=/x CMUX_SURFACE_ID={mine} A=b\n"
+            env = (f"11 claude tell me about CMUX_SURFACE_ID={quoted} HOME=/x CLAUDE_CONFIG_DIR={d} CMUX_SURFACE_ID={mine} A=b\n"
                    f"14 claude CMUX_SURFACE_ID={asking}\n")
             run = mock.Mock(side_effect=[mock.Mock(stdout=procs), mock.Mock(stdout=env)])
-            with mock.patch.object(orc, "CLAUDE_DIR", Path(d)), mock.patch.object(orc.subprocess, "run", run):
+            # Another account's session: its file is in its own config folder, not in CLAUDE_DIR.
+            with mock.patch.object(orc, "CLAUDE_DIR", Path("/nowhere")), mock.patch.object(orc.subprocess, "run", run):
                 found = orc.running_claudes()
             self.assertEqual(run.call_args_list[1].args[0][-1], "11,14")  # 12 has no terminal: it runs inside a tab
         self.assertEqual({sf: s.get("pid") for sf, s in found.items()}, {mine: 11, asking: None})
@@ -182,6 +185,30 @@ class PanelWayBack(unittest.TestCase):
     def test_rows_find_their_tab_by_the_id_the_registry_holds(self):
         text = (orc.ROOT / "cmux" / "sidebars" / "orc-status.js").read_text()
         self.assertNotRegex(text, r"\b(t|tab)\.surfaceId (===|,|\])|\[t\.surfaceId\]")
+
+
+class Close(unittest.TestCase):
+    def close(self, tabs_after):
+        child = {"role": "QA", "surface": "s2", "status": "open", "session": "abc", "cwd": None}
+        data = {"orcs": {"Shop-Orc": {"surface": "s1", "workspace": "w1", "children": {"Shop-QA": child}}}}
+        self.calls = []
+        with mock.patch.multiple(
+                orc, here=lambda: ("w1", "s1"), registry=lambda: contextlib.nullcontext(data),
+                find_orc=lambda d, ws: ("Shop-Orc", d["orcs"]["Shop-Orc"]), live_child=lambda c: ("idle", {}),
+                session_for_surface=lambda s: {}, transcript_of=lambda s: None, open_tabs=lambda: tabs_after,
+                cmux=lambda *a, **k: self.calls.append(a)), mock.patch.object(orc.time, "sleep"), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                orc.cmd_close(mock.Mock(role="QA", force=False))
+            except SystemExit:
+                pass
+        return child["status"]
+
+    def test_closed_only_when_the_tab_is_gone(self):
+        self.assertEqual(self.close({"s1": ()}), "closed")
+        self.assertIn("--force", self.calls[0])  # cmux 0.65 keeps a tab with a running program otherwise
+        self.assertEqual(self.close({"s1": (), "s2": ()}), "open")
+        self.assertEqual(self.close(None), "open", "cmux could not be asked")
 
 
 class TwoAccounts(unittest.TestCase):

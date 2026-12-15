@@ -115,19 +115,20 @@ def open_tabs():
     return terminal_tabs()
 
 
+def session_file(config, pid):
+    try:
+        d = json.loads((config / "sessions" / f"{pid}.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return d if d.get("kind", "interactive") == "interactive" else {}
+
+
 def running_claudes():
     """{surface id: Claude's own session file} for running interactive sessions; {} for a Claude that has not
     opened its session yet, for example because it asks whether to trust the folder. Claude keeps
     ~/.claude/sessions/<pid>.json up to date itself, and the process has its tab's id in its environment, so this
-    works for tabs cmux has no hook record of, and whatever the session is called."""
-    files = {}
-    for f in (CLAUDE_DIR / "sessions").glob("*.json"):
-        try:
-            d = json.loads(f.read_text())
-        except (OSError, ValueError):
-            continue
-        if d.get("kind", "interactive") == "interactive":
-            files[str(d.get("pid"))] = d
+    works for tabs cmux has no hook record of, and whatever the session is called. A session of another account on
+    this Mac keeps the file in its own CLAUDE_CONFIG_DIR."""
     procs = subprocess.run(["ps", "-axo", "pid=,tty=,comm="], capture_output=True, text=True).stdout
     pids = [p[0] for p in (line.split(None, 2) for line in procs.splitlines())
             if len(p) == 3 and p[1] != "??" and os.path.basename(p[2].strip()) == "claude"]
@@ -140,7 +141,8 @@ def running_claudes():
         pid, command = (line.split(None, 1) + ["", ""])[:2]
         # The environment follows the arguments, so the last match is the real one.
         surface = re.findall(r"\bCMUX_SURFACE_ID=([0-9A-Fa-f-]{36})", command)
-        sess = files.get(pid, {})
+        config = re.findall(r" CLAUDE_CONFIG_DIR=(.*?)(?= [A-Za-z_]\w*=|$)", command)
+        sess = session_file(Path(config[-1] if config else "~/.claude").expanduser(), pid)
         if surface and sess.get("startedAt", 0) >= res.get(surface[-1], {}).get("startedAt", 0):
             res[surface[-1]] = sess
     return res
@@ -511,11 +513,19 @@ def cmd_close(a):
                 + (f"\n  and {len(files) - 5} more" if len(files) > 5 else ""))
         if state == "needs you":
             die(f"{name} is waiting on the user: {state_text(state, live)}; let them answer first")
+    # cmux 0.65 refuses to close a tab with a running program unless told to; the checks above have been made.
+    cmux("close-surface", "--force", "--surface", c["surface"], check=False)
+    for _ in range(10):
+        tabs = open_tabs()
+        if tabs is not None and c["surface"] not in tabs:
+            break
+        time.sleep(0.3)
+    else:
+        die(f"cmux did not close {name}'s tab; it is still open")
     with registry() as data:
         c = data["orcs"][orc_name]["children"][name]
         c.update(status="closed", closed=now(), session=sid,
                  transcript=transcript_of(sid) or hook.get("transcriptPath") or found.get("transcriptPath"), cwd=cwd)
-    cmux("close-surface", "--surface", c["surface"], check=False)
     print(f"{name}: closed" + (f"; reopen with `orc resume {c['role']}` (session {sid})" if sid else ""))
 
 
