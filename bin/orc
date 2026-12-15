@@ -161,6 +161,14 @@ def live_state(surface, tabs, claudes):
     return {"busy": "working", "idle": "idle", "shell": "idle"}.get(st, "?"), sess
 
 
+def child_state(c, tabs, claudes):
+    """live_state of an Orc or child, without calling a tab exited while its Claude is still starting."""
+    state, sess = live_state(c["surface"], tabs, claudes)
+    if state in ("exited", "not started") and time.time() - (epoch(c.get("resumed") or c.get("created")) or 0) < 20:
+        return "working", {}
+    return state, sess
+
+
 def live_child(c):
     return live_state(c["surface"], open_tabs(), running_claudes())
 
@@ -552,7 +560,7 @@ def cmd_rename(a):
         name, c = find_child(orc, a.role) if a.role and a.role != orc_name else (orc_name, orc)
     if c is orc and c["surface"] == sf:
         die(f"a session cannot type into itself while it works; the watcher does it when {name} is idle")
-    state, sess = live_child(c) if c.get("status", "open") == "open" else (c["status"], {})
+    state, sess = live_child(c) if c is orc or c["status"] == "open" else (c["status"], {})
     if sess.get("name") == name:
         print(f"{name}: name is already right")
         return
@@ -584,7 +592,7 @@ def cmd_list(a):
     if a.json:
         for orc in data["orcs"].values():
             for x in (orc, *(c for c in orc["children"].values() if c["status"] == "open")):
-                state, sess = live_state(x["surface"], tabs, claudes)
+                state, sess = child_state(x, tabs, claudes)
                 x["live"] = {"state": state, "detail": state_text(state, sess), "name": sess.get("name"),
                              "since": sess.get("statusUpdatedAt")}
         print(json.dumps(data, indent=2))
@@ -593,8 +601,8 @@ def cmd_list(a):
         print("no Orcs yet; in a cmux tab named <Name>-Orc, run `orc init <Name>-Orc`")
     hidden = 0
     for orc_name, orc in data["orcs"].items():
-        state, sess = live_state(orc["surface"], tabs, claudes)
-        kids = {n: live_state(c["surface"], tabs, claudes) for n, c in orc["children"].items() if c["status"] == "open"}
+        state, sess = child_state(orc, tabs, claudes)
+        kids = {n: child_state(c, tabs, claudes) for n, c in orc["children"].items() if c["status"] == "open"}
         closed = [n for n in orc["children"] if n not in kids]
         if not a.all and state == "no tab" and all(st == "no tab" for st, _ in kids.values()):
             hidden += 1
@@ -809,7 +817,7 @@ class Watcher:
         return self.dialogs[surface][1]
 
     def row(self, surface, tabs, claudes, held, c):
-        state, sess = live_state(surface, tabs, claudes)
+        state, sess = child_state({**c, "surface": surface}, tabs, claudes)
         ws = tabs[surface][0] if surface in tabs else None
         seen = self.since(surface, state)
         since = int(sess["statusUpdatedAt"] / 1000) if sess.get("statusUpdatedAt") else seen

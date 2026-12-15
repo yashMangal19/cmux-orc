@@ -145,7 +145,7 @@ def my_entry(reg):
     surface = os.environ.get("CMUX_SURFACE_ID")
     for orc_name, o in reg["orcs"].items():
         for name, c in ((orc_name, o), *o["children"].items()):
-            if surface and c.get("surface") == surface and c.get("status", "open") == "open":
+            if surface and c.get("surface") == surface and (c is o or c.get("status") == "open"):
                 return name, c
     return None, None
 

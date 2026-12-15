@@ -54,6 +54,11 @@ class LiveState(unittest.TestCase):
         self.assertEqual(orc.live_state("s1", set(), {})[0], "no tab")
         self.assertEqual(orc.live_state("s1", None, {})[0], "?")
 
+    def test_new_child_is_not_exited_while_claude_starts(self):
+        child = {"surface": "s1", "created": orc.now()}
+        self.assertEqual(orc.child_state(child, {"s1"}, {})[0], "working")
+        self.assertEqual(orc.child_state({**child, "created": "2026-01-01T00:00:00+0530"}, {"s1"}, {})[0], "exited")
+
     def test_claude_is_matched_to_its_tab_by_environment(self):
         mine, quoted, asking = "A" * 36, "B" * 36, "C" * 36
         with tempfile.TemporaryDirectory() as d:
@@ -135,6 +140,20 @@ class Panel(unittest.TestCase):
         at = orc.time.strftime("%Y-%m-%dT%H:%M:%S%z", orc.time.localtime(orc.time.time() - 4 * 3600 - 60))
         self.assertEqual(orc.stage_text({"stage": "case 3", "stage_at": at}), "case 3 (said 4h ago)")
         self.assertEqual(orc.stage_text({"stage": "case 3", "stage_at": orc.now()}), "case 3")
+
+
+class Hook(unittest.TestCase):
+    def test_a_tab_is_known_by_its_surface(self):
+        spec = importlib.util.spec_from_file_location("hook", orc.ROOT / "hooks" / "orc-hook.py")
+        hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook)
+        reg = {"orcs": {"Shop-Orc": {"surface": "s1", "status": "active", "children": {
+            "Shop-QA": {"surface": "s2", "status": "open"}, "Shop-Docs": {"surface": "s3", "status": "closed"}}}}}
+        found = []
+        for surface in ("s1", "s2", "s3", "s4"):
+            with mock.patch.dict(os.environ, {"CMUX_SURFACE_ID": surface}):
+                found.append(hook.my_entry(reg)[0])
+        self.assertEqual(found, ["Shop-Orc", "Shop-QA", None, None])
 
 
 class Uncommitted(unittest.TestCase):
