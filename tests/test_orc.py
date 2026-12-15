@@ -1,0 +1,110 @@
+"""python3 -m unittest discover tests    (no cmux needed)"""
+import base64
+import importlib.machinery
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("orc", str(Path(__file__).parent.parent / "bin" / "orc"))
+orc = importlib.util.module_from_spec(importlib.util.spec_from_loader("orc", loader))
+loader.exec_module(orc)
+
+
+def launched_with(*argv):
+    return mock.patch.dict(os.environ, {
+        "CMUX_AGENT_LAUNCH_ARGV_B64": base64.b64encode("\0".join(("claude", *argv)).encode()).decode()})
+
+
+class ChildFlags(unittest.TestCase):
+    def test_given_flags_add_to_the_orcs(self):
+        with launched_with("--permission-mode", "bypassPermissions", "-n", "A-Orc", "a prompt"):
+            self.assertEqual(orc.child_args(["--model", "sonnet"]),
+                             ["--permission-mode", "bypassPermissions", "--model", "sonnet"])
+
+    def test_given_flag_replaces_the_same_flag(self):
+        with launched_with("--permission-mode", "bypassPermissions", "--model=opus"):
+            self.assertEqual(orc.child_args(["--model", "haiku"]),
+                             ["--permission-mode", "bypassPermissions", "--model", "haiku"])
+        with launched_with("--dangerously-skip-permissions"):
+            self.assertEqual(orc.child_args(["--permission-mode", "default"]), ["--permission-mode", "default"])
+
+    def test_list_flags_keep_all_values(self):
+        with launched_with("--disallowedTools", "Agent", "Workflow", "--resume", "abc", "-c"):
+            self.assertEqual(orc.child_args([]), ["--disallowedTools", "Agent", "Workflow"])
+
+
+class LiveState(unittest.TestCase):
+    def state(self, status, **extra):
+        return orc.live_state("s1", {"s1"}, {"s1": {"status": status, **extra}})
+
+    def test_claude_status_maps_to_orc_state(self):
+        self.assertEqual([self.state(s)[0] for s in ("busy", "idle", "shell", "waiting")],
+                         ["working", "idle", "idle", "needs you"])
+        self.assertEqual(orc.state_text(*self.state("waiting", waitingFor="dialog open")), "needs you (dialog open)")
+
+    def test_tab_without_claude(self):
+        self.assertEqual(orc.live_state("s1", {"s1"}, {})[0], "exited")
+        self.assertEqual(orc.live_state("s1", set(), {})[0], "no tab")
+        self.assertEqual(orc.live_state("s1", None, {})[0], "?")
+
+    def test_claude_is_matched_to_its_tab_by_environment(self):
+        mine, quoted, asking = "A" * 36, "B" * 36, "C" * 36
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "sessions").mkdir()
+            for pid in (11, 12, 13):
+                (Path(d) / "sessions" / f"{pid}.json").write_text(json.dumps({"pid": pid, "startedAt": pid}))
+            procs = "11 ttys001 /x/bin/claude\n12 ?? claude\n14 ttys002 claude\n15 ttys003 vim\n"
+            env = (f"11 claude tell me about CMUX_SURFACE_ID={quoted} HOME=/x CMUX_SURFACE_ID={mine} A=b\n"
+                   f"14 claude CMUX_SURFACE_ID={asking}\n")
+            run = mock.Mock(side_effect=[mock.Mock(stdout=procs), mock.Mock(stdout=env)])
+            with mock.patch.object(orc, "CLAUDE_DIR", Path(d)), mock.patch.object(orc.subprocess, "run", run):
+                found = orc.running_claudes()
+            self.assertEqual(run.call_args_list[1].args[0][-1], "11,14")  # 12 has no terminal: it runs inside a tab
+        self.assertEqual({sf: s.get("pid") for sf, s in found.items()}, {mine: 11, asking: None})
+        self.assertEqual(orc.live_state(asking, {asking}, found)[0], "not started")
+
+
+class Uncommitted(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name)
+        self.git("init", "-q")
+        (self.repo / "a.txt").write_text("one\n")
+        self.git("add", ".")
+        self.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a")
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.repo), *args], check=True)
+
+    def test_clean_and_not_a_repository(self):
+        self.assertEqual(orc.uncommitted(str(self.repo)), [])
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(orc.uncommitted(d), [])
+
+    def test_untracked_copy_of_a_committed_file_is_ignored(self):
+        (self.repo / "sub").mkdir()
+        (self.repo / "sub" / "copy of a.txt").write_text("one\n")
+        self.assertEqual(orc.uncommitted(str(self.repo / "sub")), [])
+
+    def test_new_staged_and_edited_files_count(self):
+        (self.repo / "new.txt").write_text("two\n")
+        self.assertEqual(orc.uncommitted(str(self.repo)), ["new.txt"])
+        self.git("add", "new.txt")
+        self.assertEqual(orc.uncommitted(str(self.repo)), ["new.txt"])
+        (self.repo / "copy.txt").write_text("two\n")  # staged elsewhere, but in no commit
+        self.git("rm", "-q", "--cached", "new.txt")
+        self.assertEqual(sorted(orc.uncommitted(str(self.repo))), ["copy.txt", "new.txt"])
+        (self.repo / "a.txt").write_text("edited\n")
+        self.assertIn("a.txt", orc.uncommitted(str(self.repo)))
+
+
+if __name__ == "__main__":
+    unittest.main()

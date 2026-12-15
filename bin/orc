@@ -7,7 +7,8 @@
   orc stage <text>                          report what this Orc or child is doing now
   orc close <Role> [--force]                close a finished child, keep it resumable
   orc resume <Role>                         reopen a closed child in a new tab
-  orc list [--json]                         show Orcs, children and stages
+  orc rename <Role>                         restore a child's session name after Claude changed it
+  orc list [--all] [--json]                 show Orcs, children, live status and stages
   orc pane                                  show the status panel in cmux's right sidebar
   orc setup [--quiet]                       link orc + the sidebar into place (first install)
   orc job new --to <Session> --title <text> [--task TEXT] [--from NAME]
@@ -27,6 +28,7 @@ from pathlib import Path
 HOME = Path(os.environ.get("CLAUDE_ORC_HOME", "~/.agentic/sessions")).expanduser()
 REGISTRY = HOME / "registry.json"
 HOOK_SESSIONS = Path("~/.cmuxterm/claude-hook-sessions.json").expanduser()
+CLAUDE_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude")).expanduser()
 CMUX = os.environ.get("CMUX_BUNDLED_CLI_PATH") or "cmux"
 COLOURS = ["Purple", "Teal", "Blue", "Rose", "Green", "Orange", "Indigo", "Crimson",
            "Aqua", "Olive", "Magenta", "Navy", "Brown"]  # Amber is Sessions-Manager's
@@ -88,11 +90,85 @@ def session_for_surface(surface_id):
     return hs.get("sessions", {}).get(sid, {}) if sid else {}
 
 
+def open_tabs():
+    """Ids of every open terminal tab, or None when cmux cannot be asked."""
+    try:
+        r = subprocess.run([CMUX, "--id-format", "uuids", "tree", "--all"], capture_output=True, text=True,
+                           env={**os.environ, "CMUX_QUIET": "1"}, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return set(re.findall(r"surface (\S+) \[terminal\]", r.stdout)) if r.returncode == 0 else None
+
+
+def running_claudes():
+    """{surface id: Claude's own session file} for running interactive sessions; {} for a Claude that has not
+    opened its session yet, for example because it asks whether to trust the folder. Claude keeps
+    ~/.claude/sessions/<pid>.json up to date itself, and the process has its tab's id in its environment, so this
+    works for tabs cmux has no hook record of, and whatever the session is called."""
+    files = {}
+    for f in (CLAUDE_DIR / "sessions").glob("*.json"):
+        try:
+            d = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if d.get("kind", "interactive") == "interactive":
+            files[str(d.get("pid"))] = d
+    procs = subprocess.run(["ps", "-axo", "pid=,tty=,comm="], capture_output=True, text=True).stdout
+    pids = [p[0] for p in (line.split(None, 2) for line in procs.splitlines())
+            if len(p) == 3 and p[1] != "??" and os.path.basename(p[2].strip()) == "claude"]
+    if not pids:
+        return {}
+    ps = subprocess.run(["ps", "eww", "-o", "pid=,command=", "-p", ",".join(pids)],
+                        capture_output=True, text=True).stdout
+    res = {}
+    for line in ps.splitlines():
+        pid, command = (line.split(None, 1) + ["", ""])[:2]
+        # The environment follows the arguments, so the last match is the real one.
+        surface = re.findall(r"\bCMUX_SURFACE_ID=([0-9A-Fa-f-]{36})", command)
+        sess = files.get(pid, {})
+        if surface and sess.get("startedAt", 0) >= res.get(surface[-1], {}).get("startedAt", 0):
+            res[surface[-1]] = sess
+    return res
+
+
+def live_state(surface, tabs, claudes):
+    """(state, session file) of the tab: working, idle, needs you, not started, exited, no tab, or ? when cmux
+    cannot be asked."""
+    sess = claudes.get(surface)
+    if sess == {}:
+        return "not started", {}
+    if not sess:
+        return ("?" if tabs is None else "exited" if surface in tabs else "no tab"), {}
+    st = sess.get("status")
+    if st == "waiting":
+        return "needs you", sess
+    # "shell": the turn is over but background commands still run.
+    return {"busy": "working", "idle": "idle", "shell": "idle"}.get(st, "?"), sess
+
+
+def live_child(c):
+    return live_state(c["surface"], open_tabs(), running_claudes())
+
+
+def state_text(state, sess):
+    if state == "needs you" and sess.get("waitingFor"):
+        return f"needs you ({sess['waitingFor']})"
+    if state == "not started":
+        return "not started (Claude is waiting on a prompt in its tab)"
+    if state == "idle" and sess.get("status") == "shell":
+        return "idle (background commands running)"
+    return state
+
+
+def transcript_of(sid):
+    return next((str(p) for p in (CLAUDE_DIR / "projects").glob(f"*/{sid}.jsonl")), None) if sid else None
+
+
 def session_by_name(name):
     """Newest Claude session whose transcript's last /rename is `name`, as {sessionId, transcriptPath, cwd}, or {}.
     The fallback when cmux has no hook record for a surface (e.g. after cmux restarts)."""
     best = None
-    for path in Path("~/.claude/projects").expanduser().glob("*/*.jsonl"):
+    for path in (CLAUDE_DIR / "projects").glob("*/*.jsonl"):
         title, cwd = None, None
         with open(path, errors="replace") as f:
             for line in f:
@@ -157,17 +233,43 @@ def workspace_surfaces(ws):
     return res
 
 
-# claude flags that take a value as the next argument (`--flag value`).
-VALUE_FLAGS = {"--add-dir", "--agent", "--agents", "--append-system-prompt", "--autocompact", "--betas",
-               "--debug-file", "--effort", "--environment", "--fallback-model", "--file", "--input-format",
-               "--json-schema", "--max-budget-usd", "--mcp-config", "--model", "--output-format",
+# claude flags that take one value as the next argument (`--flag value`).
+VALUE_FLAGS = {"--agent", "--agents", "--append-system-prompt", "--autocompact",
+               "--debug-file", "--effort", "--environment", "--fallback-model", "--input-format",
+               "--json-schema", "--max-budget-usd", "--model", "--output-format",
                "--permission-mode", "--permission-prompts", "--plugin-dir", "--plugin-url",
                "--remote-control-session-name-prefix", "--setting-sources", "--settings",
-               "--system-prompt", "--system-prompt-snapshot", "--tools",
+               "--system-prompt", "--system-prompt-snapshot",
                "-n", "--name", "--session-id"}
+# claude flags that take every following word up to the next flag (`--tools A B C`).
+LIST_FLAGS = {"--add-dir", "--allowedTools", "--allowed-tools", "--betas", "--disallowedTools",
+              "--disallowed-tools", "--file", "--mcp-config", "--tools"}
 # Flags that describe the Orc's own session, not its children.
 OWN_FLAGS = {"-n", "--name", "-r", "--resume", "--session-id", "-c", "--continue", "-w", "--worktree",
              "--from-pr", "--teleport", "--cloud", "--remote-control"}
+# Two spellings of one setting: giving a child either replaces the Orc's.
+SAME_FLAG = {"--allowed-tools": "--allowedTools", "--disallowed-tools": "--disallowedTools",
+             "--dangerously-skip-permissions": "--permission-mode"}
+
+
+def flag_groups(argv):
+    """[(flag, [flag, its values...])]. Bare words that are no flag's value (the prompt) are dropped."""
+    groups, i = [], 0
+    while i < len(argv):
+        word, flag = argv[i], argv[i].split("=", 1)[0]
+        i += 1
+        if not word.startswith("-"):
+            continue
+        group = [word]
+        if flag in LIST_FLAGS:
+            while i < len(argv) and not argv[i].startswith("-"):
+                group.append(argv[i])
+                i += 1
+        elif "=" not in word and flag in VALUE_FLAGS and i < len(argv):
+            group.append(argv[i])
+            i += 1
+        groups.append((SAME_FLAG.get(flag, flag), group))
+    return groups
 
 
 def orc_launch_args():
@@ -176,15 +278,38 @@ def orc_launch_args():
     if not raw:
         return []
     argv = [a for a in base64.b64decode(raw).decode().split("\0") if a][1:]
-    keep, i = [], 0
-    while i < len(argv):
-        a = argv[i]
-        flag = a.split("=", 1)[0]
-        takes = "=" not in a and flag in VALUE_FLAGS and i + 1 < len(argv)
-        if a.startswith("-") and flag not in OWN_FLAGS:
-            keep += argv[i:i + 2] if takes else [a]
-        i += 2 if takes else 1  # a bare word that is not a flag's value is the prompt: drop it
-    return keep
+    return [w for flag, group in flag_groups(argv) if flag not in OWN_FLAGS for w in group]
+
+
+def child_args(given):
+    """The Orc's flags plus the child's own; a flag given for the child replaces the Orc's same flag."""
+    mine = {flag for flag, _ in flag_groups(given)}
+    return [w for flag, group in flag_groups(orc_launch_args()) if flag not in mine for w in group] + list(given)
+
+
+def claude_command():
+    """cmux's claude wrapper, which adds the hooks that let cmux track the session. Starting the claude binary
+    itself leaves cmux, and so the sidebar, without any record of the child."""
+    cli = os.environ.get("CMUX_BUNDLED_CLI_PATH")
+    wrapper = Path(cli).with_name("cmux-claude-wrapper") if cli else None
+    if wrapper and os.access(wrapper, os.X_OK):
+        return str(wrapper)
+    return os.environ.get("CMUX_AGENT_LAUNCH_EXECUTABLE", "claude")
+
+
+def wait_for_claude(surface, ws, name, seconds=15):
+    """The session file once Claude runs in the tab; {} (after saying why) when it does not start."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        state, sess = live_child({"surface": surface})
+        if sess:
+            return sess
+        time.sleep(0.5)
+    screen = [line for line in cmux("read-screen", "--workspace", ws, "--surface", surface, check=False).splitlines()
+              if line.strip()]
+    print(f"orc: Claude has not started in {name}'s tab after {seconds}s (often a bad flag, or a folder it "
+          "does not trust yet). The tab shows:\n  " + "\n  ".join(line[:160] for line in screen[-6:]), file=sys.stderr)
+    return {}
 
 
 # ---------------------------------------------------------------- commands
@@ -240,8 +365,7 @@ def cmd_spawn(a):
               f"(SendMessage to \"{orc_name}\"); never ask other sessions for work directly. "
               f"Report your stage at milestones with `orc stage \"<short text>\"`. "
               + (brief or f"Wait for {orc_name} to send your task."))
-    claude = [os.environ.get("CMUX_AGENT_LAUNCH_EXECUTABLE", "claude"),
-              *(a.claude_args or orc_launch_args()), "-n", name, prompt]
+    claude = [claude_command(), *child_args(a.claude_args), "-n", name, prompt]
     command = f"cd {shlex.quote(cwd)} && " + " ".join(shlex.quote(x) for x in claude)
 
     tabs = workspace_surfaces(ws)
@@ -254,10 +378,19 @@ def cmd_spawn(a):
         last = next((c["surface"] for c in reversed(orc["children"].values())
                      if c["status"] == "open"), sf)
         orc["children"][name] = {"role": a.role, "surface": surface, "cwd": cwd, "session": None,
-                                 "status": "open", "stage": "starting", "created": now(),
+                                 "status": "open", "stage": None, "args": a.claude_args, "created": now(),
                                  **({"previous": old} if old else {})}
     cmux("move-surface", "--surface", surface, "--after", last, "--focus", "false", check=False)
     print(f"{name}: tab opened in {orc_name} ({cwd})")
+    remember_session(orc_name, name, wait_for_claude(surface, ws, name))
+
+
+def remember_session(orc_name, name, sess):
+    """Store the started child's session id now, so a later crash or rename cannot lose it."""
+    if not sess:
+        sys.exit(1)
+    with registry() as data:
+        data["orcs"][orc_name]["children"][name]["session"] = sess.get("sessionId")
 
 
 def cmd_stage(a):
@@ -282,21 +415,32 @@ def cmd_stage(a):
     print(label)
 
 
-def needs_user(sess):
-    """True when the child is waiting on a human (permission prompt or a question)."""
-    if sess.get("hookEventName") in ("Notification", "PermissionRequest"):
-        return True
-    return (sess.get("lastBody") or "").rstrip().endswith("?")
+def uncommitted(cwd):
+    """Changed files in cwd's repository, leaving out untracked files whose exact content is already committed."""
+    def git(*args):
+        return subprocess.run(["git", "-C", root or cwd, *args], capture_output=True, text=True)
+    root = None
+    root = git("rev-parse", "--show-toplevel").stdout.strip() or None
+    r = git("status", "--porcelain", "-z", "--untracked-files=all")
+    if not root or r.returncode != 0:
+        return []
+    changed, untracked, entries = [], [], iter(r.stdout.split("\0"))
+    for e in entries:
+        if e[:2] == "??":
+            untracked.append(e[3:])
+        elif e:
+            changed.append(e[3:])
+            if e[0] in "RC":
+                next(entries, None)  # a rename's old path follows as its own entry
+    if changed or len(untracked) > 200:  # too many to look up one by one
+        return changed + untracked
+    return [f for f in untracked if not committed_copy(git, f)]
 
 
-def status(sess):
-    if not sess:
-        return "?"
-    if needs_user(sess):
-        return "needs you"
-    if sess.get("agentLifecycle") in ("ended", "idle") or sess.get("hookEventName") in ("Stop", "SessionEnd"):
-        return "idle" if sess.get("agentLifecycle") != "ended" else "ended"
-    return "working"
+def committed_copy(git, path):
+    oid = git("hash-object", "--", path).stdout.strip()
+    return bool(oid) and git("cat-file", "-e", oid).returncode == 0 \
+        and bool(git("log", "--all", "-1", "--format=%h", f"--find-object={oid}").stdout.strip())
 
 
 def cmd_close(a):
@@ -306,21 +450,23 @@ def cmd_close(a):
         name, c = find_child(orc, a.role)
     if c["status"] != "open":
         die(f"{name} is already {c['status']}")
-    sess = session_for_surface(c["surface"]) or session_by_name(name)
-    cwd = sess.get("cwd") or c.get("cwd")
+    state, live = live_child(c)
+    hook = session_for_surface(c["surface"])
+    sid = live.get("sessionId") or hook.get("sessionId") or c.get("session")
+    found = {} if sid else session_by_name(name)
+    sid = sid or found.get("sessionId")
+    cwd = live.get("cwd") or hook.get("cwd") or c.get("cwd") or found.get("cwd")
     if not a.force:
-        if cwd and os.path.isdir(cwd):
-            dirty = subprocess.run(["git", "-C", cwd, "status", "--porcelain"],
-                                   capture_output=True, text=True)
-            if dirty.returncode == 0 and dirty.stdout.strip():
-                die(f"{name} has uncommitted changes in {cwd}; commit or ask the user")
-        if needs_user(sess):
-            die(f"{name} is waiting on the user; let them answer first")
+        files = uncommitted(cwd) if cwd and os.path.isdir(cwd) else []
+        if files:
+            die(f"{name} has uncommitted changes in {cwd}; commit or ask the user:\n  " + "\n  ".join(files[:5])
+                + (f"\n  and {len(files) - 5} more" if len(files) > 5 else ""))
+        if state == "needs you":
+            die(f"{name} is waiting on the user: {state_text(state, live)}; let them answer first")
     with registry() as data:
         c = data["orcs"][orc_name]["children"][name]
-        c.update(status="closed", closed=now(), session=sess.get("sessionId") or c.get("session"),
-                 transcript=sess.get("transcriptPath"), cwd=cwd)
-        sid = c["session"]
+        c.update(status="closed", closed=now(), session=sid,
+                 transcript=transcript_of(sid) or hook.get("transcriptPath") or found.get("transcriptPath"), cwd=cwd)
     cmux("close-surface", "--surface", c["surface"], check=False)
     print(f"{name}: closed" + (f"; reopen with `orc resume {c['role']}` (session {sid})" if sid else ""))
 
@@ -337,35 +483,89 @@ def cmd_resume(a):
             c.update(session=found.get("sessionId"), cwd=c.get("cwd") or found.get("cwd"))
     if c["status"] != "closed" or not c.get("session"):
         die(f"{name} is not a closed child with a saved session")
-    claude = [os.environ.get("CMUX_AGENT_LAUNCH_EXECUTABLE", "claude"), *orc_launch_args(),
-              "--resume", c["session"]]
+    args = a.claude_args or c.get("args") or []
+    # -n again: resuming can otherwise rename the session after its first prompt.
+    claude = [claude_command(), *child_args(args), "-n", name, "--resume", c["session"]]
     command = f"cd {shlex.quote(c['cwd'] or os.getcwd())} && " + " ".join(map(shlex.quote, claude))
     pane = next((p for s, p, _ in workspace_surfaces(ws) if s == sf), None)
     out = cmux("new-surface", "--type", "terminal", "--workspace", ws,
                *(["--pane", pane] if pane else []), "--command", command, "--focus", "false")
+    surface = new_surface_id(out) or die(f"could not read new surface from: {out}")
     with registry() as data:
         data["orcs"][orc_name]["children"][name].update(
-            status="open", surface=new_surface_id(out), resumed=now())
+            status="open", surface=surface, args=args, resumed=now())
     print(f"{name}: resumed")
+    remember_session(orc_name, name, wait_for_claude(surface, ws, name))
+
+
+def cmd_rename(a):
+    ws, _ = here()
+    with registry() as data:
+        _, orc = find_orc(data, ws)
+        name, c = find_child(orc, a.role)
+    state, sess = live_child(c) if c["status"] == "open" else (c["status"], {})
+    if sess.get("name") == name:
+        print(f"{name}: name is already right")
+        return
+    if state != "idle":
+        die(f"{name} is {state_text(state, sess)}; rename types into its tab, so it must be idle")
+    # Only type into an empty input line, never after the user's half-written text.
+    tab = ["--workspace", ws, "--surface", c["surface"]]
+    prompt = [line.strip() for line in cmux("read-screen", *tab).splitlines() if line.lstrip().startswith("❯")]
+    if not prompt or prompt[-1] != "❯":
+        die(f"{name}'s input line is not empty; clear it, or type `/rename {name}` there yourself")
+    cmux("send", *tab, f"/rename {name}")
+    time.sleep(0.5)
+    cmux("send-key", *tab, "Enter")
+    time.sleep(1.5)
+    if live_child(c)[1].get("name") != name:
+        die(f"{name}'s tab did not take the new name; type `/rename {name}` there")
+    print(f"{name}: renamed (was “{(sess.get('name') or '')[:60]}”)")
 
 
 def cmd_list(a):
-    data = json.loads(REGISTRY.read_text()) if REGISTRY.exists() else {"orcs": {}}
+    data = load_registry()
+    tabs, claudes = open_tabs(), running_claudes()
     if a.json:
+        for orc in data["orcs"].values():
+            for x in (orc, *(c for c in orc["children"].values() if c["status"] == "open")):
+                state, sess = live_state(x["surface"], tabs, claudes)
+                x["live"] = {"state": state, "detail": state_text(state, sess), "name": sess.get("name"),
+                             "since": sess.get("statusUpdatedAt")}
         print(json.dumps(data, indent=2))
         return
-    hs = hook_sessions()
     if not data["orcs"]:
         print("no Orcs yet; in a cmux tab named <Name>-Orc, run `orc init <Name>-Orc`")
+    hidden = 0
     for orc_name, orc in data["orcs"].items():
-        print(f"■ {orc_name}  ({orc['colour']})" + (f"  — {orc['stage']}" if orc.get("stage") else ""))
-        for name, c in orc["children"].items():
-            if c["status"] != "open":
-                print(f"   ✓ {name}  closed {c.get('closed', '')[:16]}")
-                continue
-            sess = session_for_surface(c["surface"])
-            state = status(sess)
-            print(f"   ● {name}  {state}  {c.get('stage') or (sess.get('lastBody') or '')[:60]}")
+        state, sess = live_state(orc["surface"], tabs, claudes)
+        kids = {n: live_state(c["surface"], tabs, claudes) for n, c in orc["children"].items() if c["status"] == "open"}
+        closed = [n for n in orc["children"] if n not in kids]
+        if not a.all and state == "no tab" and all(st == "no tab" for st, _ in kids.values()):
+            hidden += 1
+            continue
+        print(f"■ {orc_name}  ({orc['colour']})  {state_text(state, sess)}"
+              + (f"  — {orc['stage']}" if orc.get("stage") else ""))
+        if kids:
+            count = {st: sum(s == st for s, _ in kids.values()) for st in LIST_ORDER}
+            print("   " + " · ".join(f"{n} {st}" for st, n in count.items() if n))
+        for name in sorted(kids, key=lambda n: LIST_ORDER.index(kids[n][0])):
+            st, sess = kids[name]
+            c = orc["children"][name]
+            print(f"   {'⚠' if st in ('needs you', 'not started', 'exited', 'no tab') else '●'} {name}  {state_text(st, sess)}"
+                  f"  {c.get('stage') or ''}".rstrip())
+            if sess.get("name") not in (None, name):
+                print(f"       its session is now named “{sess['name'][:50]}”, so messages to {name} miss it: "
+                      f"`orc rename {c['role']}`")
+        if closed and not a.all:
+            print(f"   ✓ {len(closed)} closed")
+        for name in closed if a.all else ():
+            print(f"   ✓ {name}  closed {orc['children'][name].get('closed', '')[:16]}")
+    if hidden:
+        print(f"{hidden} more Orc{'s' * (hidden > 1)} with no open tab; `orc list --all` shows them and closed children")
+
+
+LIST_ORDER = ["needs you", "not started", "exited", "no tab", "working", "idle", "?"]
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -543,7 +743,10 @@ def main():
     s.set_defaults(fn=cmd_setup)
     s = sub.add_parser("pane", help="show the orc-status panel in the right sidebar")
     s.set_defaults(fn=cmd_pane)
-    s = sub.add_parser("list"); s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_list)
+    s = sub.add_parser("rename"); s.add_argument("role"); s.set_defaults(fn=cmd_rename)
+    s = sub.add_parser("list"); s.add_argument("--json", action="store_true")
+    s.add_argument("--all", action="store_true", help="include closed children and Orcs with no open tab")
+    s.set_defaults(fn=cmd_list)
     job = sub.add_parser("job").add_subparsers(dest="jobcmd", required=True)
     s = job.add_parser("new"); s.add_argument("--to", required=True); s.add_argument("--title", required=True)
     s.add_argument("--task"); s.add_argument("--from", dest="sender"); s.set_defaults(fn=cmd_job_new)
