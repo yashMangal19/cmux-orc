@@ -7,9 +7,10 @@
   orc stage <text>                          report what this Orc or child is doing now
   orc close <Role> [--force]                close a finished child, keep it resumable
   orc resume <Role>                         reopen a closed child in a new tab
-  orc rename <Role>                         restore a child's session name after Claude changed it
+  orc rename [<Role>]                       restore a child's (or the Orc's) session name after Claude changed it
   orc list [--all] [--json]                 show Orcs, children, live status and stages
   orc pane                                  show the status panel in cmux's right sidebar
+  orc watch [--detach|--stop]               keep the panel live (starts by itself while Orcs are open)
   orc setup [--quiet]                       link orc + the sidebar into place (first install)
   orc job new --to <Session> --title <text> [--task TEXT] [--from NAME]
   orc job set <ID> <open|taken|blocked|done> [note]
@@ -21,8 +22,9 @@ the top-level inbox that Sessions-Manager runs.
 State lives in $CLAUDE_ORC_HOME (default ~/.agentic/sessions)/registry.json.
 Stdlib only, so it installs anywhere cmux + python3 run.
 """
-import argparse, base64, fcntl, json, os, re, shlex, subprocess, sys, time
+import argparse, base64, fcntl, json, os, re, shlex, signal, subprocess, sys, time
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 
 HOME = Path(os.environ.get("CLAUDE_ORC_HOME", "~/.agentic/sessions")).expanduser()
@@ -90,14 +92,27 @@ def session_for_surface(surface_id):
     return hs.get("sessions", {}).get(sid, {}) if sid else {}
 
 
-def open_tabs():
-    """Ids of every open terminal tab, or None when cmux cannot be asked."""
+def terminal_tabs():
+    """{surface id: (workspace id, title, in front)} for every open terminal tab, or None when cmux cannot be asked."""
     try:
         r = subprocess.run([CMUX, "--id-format", "uuids", "tree", "--all"], capture_output=True, text=True,
                            env={**os.environ, "CMUX_QUIET": "1"}, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return set(re.findall(r"surface (\S+) \[terminal\]", r.stdout)) if r.returncode == 0 else None
+    if r.returncode != 0:
+        return None
+    tabs, ws = {}, None
+    for line in r.stdout.splitlines():
+        if m := re.search(r"workspace (\S+)", line):
+            ws = m.group(1)
+        if m := re.search(r'surface (\S+) \[terminal\](?: "(.*)")?(.*)', line):
+            tabs[m.group(1)] = (ws, m.group(2) or "", "[selected]" in m.group(3))
+    return tabs
+
+
+def open_tabs():
+    """Ids of every open terminal tab, or None when cmux cannot be asked."""
+    return terminal_tabs()
 
 
 def running_claudes():
@@ -515,29 +530,52 @@ def cmd_resume(a):
     remember_session(orc_name, name, wait_for_claude(surface, ws, name))
 
 
+def type_rename(ws, surface, name):
+    """Type /rename into an idle tab. Returns what stopped it, or None once Claude has the new name."""
+    tab = ["--workspace", ws, "--surface", surface]
+    # Only into an empty input line, never after the user's half-written text.
+    prompt = [line.strip() for line in cmux("read-screen", *tab, check=False).splitlines()
+              if line.lstrip().startswith("❯")]
+    if not prompt or prompt[-1] != "❯":
+        return "its input line is not empty"
+    cmux("send", *tab, f"/rename {name}", check=False)
+    time.sleep(0.5)
+    cmux("send-key", *tab, "Enter", check=False)
+    time.sleep(1.5)
+    return None if running_claudes().get(surface, {}).get("name") == name else "the tab did not take the new name"
+
+
 def cmd_rename(a):
-    ws, _ = here()
+    ws, sf = here()
     with registry() as data:
-        _, orc = find_orc(data, ws)
-        name, c = find_child(orc, a.role)
-    state, sess = live_child(c) if c["status"] == "open" else (c["status"], {})
+        orc_name, orc = find_orc(data, ws)
+        name, c = find_child(orc, a.role) if a.role and a.role != orc_name else (orc_name, orc)
+    if c is orc and c["surface"] == sf:
+        die(f"a session cannot type into itself while it works; the watcher does it when {name} is idle")
+    state, sess = live_child(c) if c.get("status", "open") == "open" else (c["status"], {})
     if sess.get("name") == name:
         print(f"{name}: name is already right")
         return
     if state != "idle":
         die(f"{name} is {state_text(state, sess)}; rename types into its tab, so it must be idle")
-    # Only type into an empty input line, never after the user's half-written text.
-    tab = ["--workspace", ws, "--surface", c["surface"]]
-    prompt = [line.strip() for line in cmux("read-screen", *tab).splitlines() if line.lstrip().startswith("❯")]
-    if not prompt or prompt[-1] != "❯":
-        die(f"{name}'s input line is not empty; clear it, or type `/rename {name}` there yourself")
-    cmux("send", *tab, f"/rename {name}")
-    time.sleep(0.5)
-    cmux("send-key", *tab, "Enter")
-    time.sleep(1.5)
-    if live_child(c)[1].get("name") != name:
-        die(f"{name}'s tab did not take the new name; type `/rename {name}` there")
+    if problem := type_rename(ws, c["surface"], name):
+        die(f"{name}: {problem}; type `/rename {name}` there yourself")
     print(f"{name}: renamed (was “{(sess.get('name') or '')[:60]}”)")
+
+
+def epoch(iso):
+    try:
+        return int(datetime.strptime(iso, "%Y-%m-%dT%H:%M:%S%z").timestamp())
+    except (TypeError, ValueError):
+        return None
+
+
+def stage_text(c):
+    """The stage a session last reported, with its age once that is over an hour: sessions forget to update it."""
+    at = epoch(c.get("stage_at"))
+    hours = (time.time() - at) / 3600 if at else 0
+    age = f" (said {int(hours)}h ago)" if 1 <= hours < 48 else f" (said {int(hours / 24)}d ago)" if hours >= 48 else ""
+    return (c.get("stage") or "") + (age if c.get("stage") else "")
 
 
 def cmd_list(a):
@@ -562,7 +600,7 @@ def cmd_list(a):
             hidden += 1
             continue
         print(f"■ {orc_name}  ({orc['colour']})  {state_text(state, sess)}"
-              + (f"  — {orc['stage']}" if orc.get("stage") else ""))
+              + (f"  — {stage_text(orc)}" if orc.get("stage") else ""))
         if kids:
             count = {st: sum(s == st for s, _ in kids.values()) for st in LIST_ORDER}
             print("   " + " · ".join(f"{n} {st}" for st, n in count.items() if n))
@@ -570,7 +608,7 @@ def cmd_list(a):
             st, sess = kids[name]
             c = orc["children"][name]
             print(f"   {'⚠' if st in ('needs you', 'not started', 'exited', 'no tab') else '●'} {name}  {state_text(st, sess)}"
-                  f"  {c.get('stage') or ''}".rstrip())
+                  f"  {stage_text(c)}".rstrip())
             if sess.get("name") not in (None, name):
                 print(f"       its session is now named “{sess['name'][:50]}”, so messages to {name} miss it: "
                       f"`orc rename {c['role']}`")
@@ -589,18 +627,16 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def cmd_setup(a):
-    """Link the CLI and the sidebar from this checkout (or plugin dir) into place, then show the panel."""
-    links = [(Path("~/.local/bin/orc").expanduser(), ROOT / "bin" / "orc"),
-             (Path("~/.config/cmux/sidebars/orc-status.js").expanduser(),
-              ROOT / "cmux" / "sidebars" / "orc-status.js")]
-    for dst, src in links:
+    """Link the CLI from this checkout (or plugin dir) into place, write the sidebar, then show the panel."""
+    dst, src = Path("~/.local/bin/orc").expanduser(), ROOT / "bin" / "orc"
+    if dst.resolve() != src.resolve():
         dst.parent.mkdir(parents=True, exist_ok=True)
         if dst.is_symlink() or dst.exists():
-            if dst.resolve() == src.resolve():
-                continue
             dst.unlink()
         dst.symlink_to(src)
         print(f"linked {dst} -> {src}")
+    if not watching():
+        write_sidebar(None)
     (HOME / "inbox").mkdir(parents=True, exist_ok=True)
     if not a.quiet:
         if str(Path("~/.local/bin").expanduser()) not in os.environ.get("PATH", "").split(":"):
@@ -615,8 +651,337 @@ def cmd_setup(a):
 def cmd_pane(a):
     # cmux 0.64 has no Custom button in the right sidebar's mode bar, so this is the way back.
     here()
+    if not watching():
+        write_sidebar(None)
+        start_watcher()
     cmux("right-sidebar", "set", "custom", "orc-status", "--no-focus")
     print("right sidebar: orc-status")
+
+
+# ---------------------------------------------------------------- watcher
+#
+# cmux's sidebar cannot read files, but cmux reloads a sidebar file when it changes. So one background process
+# reads what every session is really doing and writes it into the top of the sidebar file.
+
+SIDEBAR = Path(os.environ.get("CLAUDE_ORC_SIDEBAR", "~/.config/cmux/sidebars/orc-status.js")).expanduser()
+WATCH_EVERY, WATCH_HEARTBEAT, WATCH_SETTLE = 2, 60, 15  # seconds
+NOTICE = re.compile(r"\[Cross-session delivery notice\] Your message to another session was (\w+ \w+)"
+                    r".*?/(\d+)\.sock; msg_id: ([\w-]+)", re.S)
+SUMMARY = re.compile(r"\d+ (needs? you|exited|working|idle)( · \d+ (needs? you|exited|working|idle))*")
+
+
+def write_sidebar(live):
+    """The sidebar program with the live data in front. Replaces the file, never writes through an old link."""
+    text = (ROOT / "cmux" / "sidebars" / "orc-status.js").read_text()
+    data = json.dumps(live, ensure_ascii=False, separators=(",", ":"))
+    SIDEBAR.parent.mkdir(parents=True, exist_ok=True)
+    tmp = SIDEBAR.with_suffix(".tmp")
+    tmp.write_text(text.replace("const LIVE = null;", f"const LIVE = {data};", 1))
+    os.replace(tmp, SIDEBAR)
+
+
+def watch_lock():
+    """An open, locked file when no watcher runs; None when one does. The lock ends with its process."""
+    HOME.mkdir(parents=True, exist_ok=True)
+    f = open(HOME / "watch.lock", "a+")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
+def watching():
+    lock = watch_lock()
+    if lock:
+        lock.close()
+    return lock is None
+
+
+def start_watcher():
+    with open(HOME / "watch.log", "w") as log:
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "watch"], stdin=subprocess.DEVNULL,
+                         stdout=log, stderr=log, start_new_session=True, cwd="/")
+
+
+def new_name_is_automatic(sess, name, first_prompt):
+    """True when Claude, not the user, gave the session its present name: copying a session to another account or
+    branching it names it after a prompt."""
+    had = any((n.get("name") if isinstance(n, dict) else n) == name for n in sess.get("formerNames") or [])
+    now_named = (sess.get("name") or "").rstrip("…").strip()
+    return had and (bool(re.search(r"\(Branch( \d+)?\)$", now_named))
+                    or len(now_named) > 20 and " ".join(first_prompt.split()).startswith(" ".join(now_named.split())))
+
+
+class Transcript:
+    """Follows one session's transcript: tokens in context, first prompt, and held-message notices it received."""
+
+    def __init__(self, path):
+        self.path, self.offset, self.tokens, self.first_prompt, self.held = path, 0, None, "", {}
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            for line in f.read(400_000).splitlines():
+                if b'"type":"user"' in line and not self.first_prompt:
+                    self.first_prompt = self.prompt(line)
+        self.offset = max(0, size - 4_000_000)
+
+    @staticmethod
+    def prompt(line):
+        try:
+            text = json.loads(line)["message"]["content"]
+        except (ValueError, KeyError, TypeError):
+            return ""
+        if isinstance(text, list):
+            text = next((t.get("text", "") for t in text if t.get("type") == "text"), "")
+        return "" if text.startswith("<") else text
+
+    def update(self):
+        size = os.path.getsize(self.path)
+        if size <= self.offset:
+            return
+        with open(self.path, "rb") as f:
+            f.seek(self.offset)
+            chunk = f.read(size - self.offset)
+        end = chunk.rfind(b"\n") + 1  # leave a half-written last line for next time
+        self.offset += end
+        for line in chunk[:end].splitlines():
+            notice = b"[Cross-session delivery notice]" in line
+            if not notice and (b'"usage"' not in line or b'"assistant"' not in line):
+                continue
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if notice and d.get("type") == "queue-operation" and str(d.get("content", "")).startswith("[Cross"):
+                if m := NOTICE.search(d["content"]):
+                    what, pid, msg = m.groups()
+                    self.held.pop(msg, None)
+                    if what == "held by":
+                        self.held[msg] = pid
+            elif d.get("type") == "assistant" and not d.get("isSidechain"):
+                u = (d.get("message") or {}).get("usage") or {}
+                total = sum(u.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens",
+                                                    "cache_creation_input_tokens"))
+                self.tokens = total or self.tokens
+
+
+class Watcher:
+    def __init__(self):
+        self.transcripts, self.commits, self.seen, self.dialogs, self.tried = {}, {}, {}, {}, {}
+        self.looked = False
+
+    def transcript(self, sid):
+        t = self.transcripts.get(sid)
+        if not t:
+            path = transcript_of(sid)
+            if not path:
+                return None
+            t = self.transcripts[sid] = Transcript(path)
+        t.update()
+        return t
+
+    def commit(self, cwd):
+        """Time of the last commit in a folder, looked up at most every 20 seconds."""
+        at, value = self.commits.get(cwd, (0, None))
+        if time.time() - at > 20:
+            r = subprocess.run(["git", "-C", cwd, "log", "-1", "--format=%ct"], capture_output=True, text=True)
+            value = int(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
+            self.commits[cwd] = (time.time(), value)
+        return value
+
+    def since(self, surface, state):
+        """When a tab got into a state Claude's own file cannot date; None when it was so before the watcher looked."""
+        if self.seen.get(surface, ("",))[0] != state:
+            self.seen[surface] = (state, int(time.time()) if self.looked else None)
+        return self.seen[surface][1]
+
+    def dialog(self, ws, surface, since):
+        """The heading of the dialog a tab is showing, read once per dialog."""
+        if self.dialogs.get(surface, (None,))[0] != since:
+            lines = [x.strip() for x in cmux("read-screen", "--workspace", ws, "--surface", surface,
+                                             check=False).splitlines() if x.strip()]
+            rules = [i for i, x in enumerate(lines) if re.fullmatch(r"[▔─━]{20,}", x)]
+            heading = lines[rules[-1] + 1] if rules and rules[-1] + 1 < len(lines) else ""
+            if any("trust this folder" in x for x in lines):
+                heading = "Trust this folder?"
+            self.dialogs[surface] = (since, heading if re.match(r"\w", heading) else "")
+        return self.dialogs[surface][1]
+
+    def row(self, surface, tabs, claudes, held, c):
+        state, sess = live_state(surface, tabs, claudes)
+        ws = tabs[surface][0] if surface in tabs else None
+        seen = self.since(surface, state)
+        since = int(sess["statusUpdatedAt"] / 1000) if sess.get("statusUpdatedAt") else seen
+        row = {"st": state, "since": since, "name": sess.get("name")}
+        if state == "needs you":
+            why = sess.get("waitingFor") or ""
+            row["why"] = ("Asking for permission" if "permission" in why else "Asking you a question"
+                          if why == "input needed" else self.dialog(ws, surface, since) or "Waiting for your answer")
+        elif state == "not started":
+            row["why"] = "Not started: " + (self.dialog(ws, surface, int(time.time()) // 10) or "a prompt is open in its tab")
+        elif state == "exited":
+            row["why"] = "Claude has stopped in this tab"
+        elif state == "no tab":
+            row["why"] = "Its tab is closed"
+        if held.get(surface):
+            n = held[surface]
+            row.update(st="needs you", why=f"{n} message{'s' * (n > 1)} held for your approval")
+        if sess:
+            t = self.transcript(sess.get("sessionId"))
+            row["tok"] = t.tokens if t else None
+        row["cwd"] = sess.get("cwd") or c.get("cwd")
+        if c.get("stage"):
+            row.update(stage=c["stage"], stageAt=epoch(c.get("stage_at")))
+        return row
+
+    def look(self):
+        """(live data for the sidebar, {workspace: left-sidebar line}, is an Orc running), or None without cmux."""
+        tabs, claudes, reg = terminal_tabs(), running_claudes(), load_registry()
+        if tabs is None:
+            return None
+        pids = {str(s.get("pid")): sf for sf, s in claudes.items()}
+        held = {}
+        for s in claudes.values():
+            t = self.transcript(s.get("sessionId")) if s else None
+            for pid in (t.held.values() if t else ()):
+                if pid in pids:  # the receiver is still running
+                    held[pids[pid]] = held.get(pids[pid], 0) + 1
+        rows, orcs, lines, known = {}, {}, {}, set()
+        for orc_name, orc in reg["orcs"].items():
+            if orc["surface"] not in tabs:
+                continue
+            kids = {n: c for n, c in orc["children"].items() if c["status"] == "open"}
+            rows[orc["surface"]] = self.row(orc["surface"], tabs, claudes, held, orc)
+            count = {}
+            for n, c in kids.items():
+                r = rows[c["surface"]] = self.row(c["surface"], tabs, claudes, held, c)
+                r["role"] = c["role"]
+                group = GROUP_OF.get(r["st"], "idle")
+                count[group] = count.get(group, 0) + 1
+            known.update([orc["surface"], *(c["surface"] for c in kids.values())])
+            ws = tabs[orc["surface"]][0]
+            orcs[ws] = {"orc": orc["surface"], "kids": [c["surface"] for c in kids.values()]}
+            lines[ws] = " · ".join(f"{n} {'need' if g == 'needs you' and n > 1 else 'needs' if g == 'needs you' else g}"
+                                   f"{' you' if g == 'needs you' else ''}"
+                                   for g in ("needs you", "exited", "working", "idle") if (n := count.get(g)))
+            self.keep_session(orc_name, orc, kids, claudes)
+            self.keep_names(tabs, claudes, {orc_name: orc, **kids})
+        for sf in claudes:
+            if sf in tabs and sf not in known:
+                rows[sf] = self.row(sf, tabs, claudes, held, {})
+        folders = [r["cwd"] for r in rows.values()]
+        for r in rows.values():
+            cwd = r.pop("cwd")
+            # In a shared folder the last commit can be anybody's, so it says nothing about this session.
+            if cwd and folders.count(cwd) == 1 and os.path.isdir(cwd):
+                r["commit"] = self.commit(cwd)
+        self.looked = True
+        return {"tabs": rows, "orcs": orcs}, lines, any(claudes.get(o["orc"]) for o in orcs.values())
+
+    def keep_session(self, orc_name, orc, kids, claudes):
+        """Copying a session to another account gives it a new id; without it `orc resume` opens the old copy."""
+        new = {n: sid for n, c in kids.items()
+               if (sid := claudes.get(c["surface"], {}).get("sessionId")) and sid != c.get("session")}
+        if new:
+            with registry() as data:
+                for n, sid in new.items():
+                    if child := data["orcs"].get(orc_name, {}).get("children", {}).get(n):
+                        child["session"] = sid
+
+    def keep_names(self, tabs, claudes, sessions):
+        for name, c in sessions.items():
+            sf, sess = c["surface"], claudes.get(c["surface"])
+            if not sess or sess.get("name") in (None, name) or sess.get("status") not in ("idle", "shell"):
+                continue
+            t = self.transcript(sess.get("sessionId"))
+            # Not while it is the tab in front: the user may be about to type there.
+            if tabs[sf][2] and tabs[sf][0] == front_workspace() or not t \
+                    or not new_name_is_automatic(sess, name, t.first_prompt) \
+                    or time.time() - self.tried.get(sf, 0) < 60:
+                continue
+            self.tried[sf] = time.time()
+            problem = type_rename(tabs[sf][0], sf, name)
+            print(f"{now()} rename {name}: {problem or 'done'}", flush=True)
+
+
+GROUP_OF = {"needs you": "needs you", "not started": "needs you", "exited": "exited", "no tab": "exited",
+            "working": "working"}
+
+
+def snapshot():
+    try:
+        return json.loads(cmux("rpc", "extension.sidebar.snapshot", "{}", check=False))
+    except ValueError:
+        return {}
+
+
+def front_workspace():
+    return snapshot().get("selected_workspace_id")
+
+
+def describe(lines):
+    """One summary line per Orc in cmux's left sidebar. A description the user wrote stays."""
+    for w in snapshot().get("workspaces") or []:
+        old, new = w.get("description") or "", lines.get(w["id"])
+        if new is None or old == new or old and not SUMMARY.fullmatch(old):
+            continue
+        cmux("workspace-action", "--workspace", w["id"], "--action",
+             *(["set-description", "--description", new] if new else ["clear-description"]), check=False)
+
+
+def steady(live):
+    """What is worth an immediate rewrite: everything but the numbers that move all the time."""
+    return {sf: [r.get(k) for k in ("st", "why", "stage", "name", "role")] for sf, r in live["tabs"].items()}, live["orcs"]
+
+
+def cmd_watch(a):
+    if a.detach:
+        if not watching():
+            start_watcher()
+        return
+    if a.stop:
+        pid = (HOME / "watch.pid").read_text().strip() if (HOME / "watch.pid").exists() else ""
+        if watching() and pid:
+            os.kill(int(pid), signal.SIGTERM)
+        print("watcher stopped" if pid else "no watcher is running")
+        return
+    lock = watch_lock()
+    if not lock:
+        die("a watcher is already running")
+    (HOME / "watch.pid").write_text(str(os.getpid()))
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    sources = [Path(__file__).resolve(), ROOT / "cmux" / "sidebars" / "orc-status.js"]
+    version = [f.stat().st_mtime for f in sources]
+    watcher, shown, shown_at, lines_shown, orc_seen, failed = Watcher(), None, 0, None, time.time(), 0
+    try:
+        while time.time() - orc_seen < 60:
+            try:
+                if [f.stat().st_mtime for f in sources] != version:
+                    os.execv(sys.executable, [sys.executable, str(sources[0]), "watch"])  # updated: start again
+                found = watcher.look()
+                if found:
+                    live, lines, orc_runs = found
+                    orc_seen = time.time() if orc_runs else orc_seen
+                    age = time.time() - shown_at
+                    if not shown or steady(live) != steady(shown) or age > WATCH_HEARTBEAT \
+                            or age > WATCH_SETTLE and live != shown:
+                        write_sidebar({"at": int(time.time()), **live})
+                        shown, shown_at = live, time.time()
+                    if lines != lines_shown:
+                        describe(lines)
+                        lines_shown = lines
+                failed = 0
+            except Exception as e:  # one bad look must not end the panel
+                failed += 1
+                print(f"{now()} {type(e).__name__}: {e}", flush=True)
+                if failed > 30:
+                    raise
+            time.sleep(WATCH_EVERY)
+    finally:
+        write_sidebar(None)
+        if lines_shown:
+            describe({ws: "" for ws in lines_shown})
 
 
 # ---------------------------------------------------------------- jobs
@@ -760,7 +1125,10 @@ def main():
     s.set_defaults(fn=cmd_setup)
     s = sub.add_parser("pane", help="show the orc-status panel in the right sidebar")
     s.set_defaults(fn=cmd_pane)
-    s = sub.add_parser("rename"); s.add_argument("role"); s.set_defaults(fn=cmd_rename)
+    s = sub.add_parser("rename"); s.add_argument("role", nargs="?"); s.set_defaults(fn=cmd_rename)
+    s = sub.add_parser("watch", help="keep the panel live; starts by itself while Orcs are open")
+    s.add_argument("--detach", action="store_true"); s.add_argument("--stop", action="store_true")
+    s.set_defaults(fn=cmd_watch)
     s = sub.add_parser("list"); s.add_argument("--json", action="store_true")
     s.add_argument("--all", action="store_true", help="include closed children and Orcs with no open tab")
     s.set_defaults(fn=cmd_list)

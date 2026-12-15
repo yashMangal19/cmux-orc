@@ -71,6 +71,72 @@ class LiveState(unittest.TestCase):
         self.assertEqual(orc.live_state(asking, {asking}, found)[0], "not started")
 
 
+class Panel(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+    def transcript(self, *lines):
+        path = self.dir / "t.jsonl"
+        with open(path, "a") as f:
+            f.writelines(json.dumps(x) + "\n" for x in lines)
+        return str(path)
+
+    def notice(self, what, msg="aa-1"):
+        return {"type": "queue-operation", "content": "[Cross-session delivery notice] Your message to another session "
+                f"was {what} (recipient: uds:/tmp/cc-socks/77.sock; msg_id: {msg}). More text."}
+
+    def test_held_messages_until_they_are_released(self):
+        path = self.transcript(self.notice("held by that session"), self.notice("held by that session", "bb-2"),
+                               {"type": "user", "message": {"content": "quote: " + self.notice("held by x")["content"]}})
+        t = orc.Transcript(path)
+        t.update()
+        self.assertEqual(t.held, {"aa-1": "77", "bb-2": "77"})
+        self.transcript(self.notice("approved and released to that session"),
+                        self.notice("not approved before expiry", "bb-2"))
+        t.update()
+        self.assertEqual(t.held, {})
+
+    def test_tokens_come_from_the_last_main_answer(self):
+        def answer(n, **more):
+            return {"type": "assistant", "message": {"usage": {"input_tokens": n, "cache_read_input_tokens": 5}}, **more}
+        t = orc.Transcript(self.transcript(answer(10), answer(20), answer(99, isSidechain=True)))
+        t.update()
+        self.assertEqual(t.tokens, 25)
+
+    def test_only_names_claude_gave_are_put_back(self):
+        prompt = "You are Shop-QA, a child of Shop-Orc. Brief: run the cases"
+        def automatic(now_named, former=("Shop-QA",)):
+            return orc.new_name_is_automatic({"name": now_named, "formerNames": [{"name": n} for n in former]},
+                                             "Shop-QA", prompt)
+        self.assertTrue(automatic("You are Shop-QA, a child of Shop-Orc. Br…"))
+        self.assertTrue(automatic("can you continue (Branch)"))
+        self.assertTrue(automatic("can you continue (Branch 2)"))
+        self.assertFalse(automatic("Checkout tester"))
+        self.assertFalse(automatic("can you continue (Branch)", former=()))
+
+    def test_sidebar_is_written_in_place_of_an_old_link(self):
+        source = orc.ROOT / "cmux" / "sidebars" / "orc-status.js"
+        before, sidebar = source.read_text(), self.dir / "orc-status.js"
+        sidebar.symlink_to(source)
+        with mock.patch.object(orc, "SIDEBAR", sidebar):
+            orc.write_sidebar({"at": 1, "tabs": {}, "orcs": {}})
+        self.assertFalse(sidebar.is_symlink())
+        self.assertIn('const LIVE = {"at":1,', sidebar.read_text())
+        self.assertEqual(source.read_text(), before)
+
+    def test_only_our_own_summary_is_overwritten(self):
+        self.assertTrue(orc.SUMMARY.fullmatch("3 need you · 1 exited · 2 working"))
+        self.assertTrue(orc.SUMMARY.fullmatch("1 needs you"))
+        self.assertFalse(orc.SUMMARY.fullmatch("3 need you, says the user"))
+
+    def test_old_stage_says_its_age(self):
+        at = orc.time.strftime("%Y-%m-%dT%H:%M:%S%z", orc.time.localtime(orc.time.time() - 4 * 3600 - 60))
+        self.assertEqual(orc.stage_text({"stage": "case 3", "stage_at": at}), "case 3 (said 4h ago)")
+        self.assertEqual(orc.stage_text({"stage": "case 3", "stage_at": orc.now()}), "case 3")
+
+
 class Uncommitted(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

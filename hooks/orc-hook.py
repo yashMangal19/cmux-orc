@@ -6,15 +6,21 @@
                                   mark the cmux tab "⚠ …" (the session is blocked on the user)
   PostToolUse, UserPromptSubmit, Stop
                                   clear the mark
+  SessionStart, UserPromptSubmit, Stop in an Orc's or a child's tab
+                                  start the panel's watcher if it is not running
+  UserPromptSubmit                remind an Orc or child whose stage is over an hour old
 
-The session's name is its last /rename (`custom-title` in the transcript).
+The session's name is the one its tab has in the registry, else its last /rename (`custom-title` in the transcript).
 Inboxes and Orcs come from $CLAUDE_ORC_HOME/registry.json (see bin/orc).
 """
+import fcntl
 import json
 import os
 import re
 import subprocess
 import sys
+import time
+from datetime import datetime
 from pathlib import Path
 
 HOME = Path(os.environ.get("CLAUDE_ORC_HOME", "~/.agentic/sessions")).expanduser()
@@ -117,16 +123,54 @@ def set_mark(state, on, name, reg):
         cmux("tab-action", "--workspace", ws, "--surface", surface, "--action", "clear-name")
 
 
-def relink_plugin():
-    """After a plugin update the versioned plugin dir moves; point the orc and sidebar links at it."""
+def orc(*args):
     root = os.environ.get("CLAUDE_PLUGIN_ROOT")
-    if not root:
-        return
+    if root:
+        subprocess.run([sys.executable, str(Path(root) / "bin" / "orc"), *args], capture_output=True, timeout=5)
+
+
+def relink_plugin():
+    """After a plugin update the versioned plugin dir moves; point the orc link and the sidebar at it."""
+    root = os.environ.get("CLAUDE_PLUGIN_ROOT")
+    link = Path("~/.local/bin/orc").expanduser()
     sidebar = Path("~/.config/cmux/sidebars/orc-status.js").expanduser()
-    if sidebar.is_symlink() and not sidebar.exists() or \
-            sidebar.is_symlink() and not str(sidebar.resolve()).startswith(str(Path(root).resolve())):
-        subprocess.run([sys.executable, str(Path(root) / "bin" / "orc"), "setup", "--quiet"],
-                       capture_output=True, timeout=5)
+    # A sidebar that is still a link is from a version before the watcher, which writes the file itself.
+    if root and link.is_symlink() and (sidebar.is_symlink()
+                                       or not str(link.resolve()).startswith(str(Path(root).resolve()))):
+        orc("setup", "--quiet")
+
+
+def my_entry(reg):
+    """(name, entry) of this tab's Orc or open child in the registry."""
+    surface = os.environ.get("CMUX_SURFACE_ID")
+    for orc_name, o in reg["orcs"].items():
+        for name, c in ((orc_name, o), *o["children"].items()):
+            if surface and c.get("surface") == surface and c.get("status", "open") == "open":
+                return name, c
+    return None, None
+
+
+def start_watcher():
+    """The panel's watcher ends with the last Orc, and may have been killed; start it when none holds the lock."""
+    try:
+        with open(HOME / "watch.lock", "a+") as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return  # one is running
+    orc("watch", "--detach")
+
+
+def stage_notice(me, state):
+    """Remind a session, at most once an hour, that its stage is old."""
+    try:
+        age = time.time() - datetime.strptime(me["stage_at"], "%Y-%m-%dT%H:%M:%S%z").timestamp()
+    except (KeyError, TypeError, ValueError):
+        return None
+    if age < 3600 or time.time() - state.get("stage_nudge", 0) < 3600:
+        return None
+    state["stage_nudge"] = time.time()
+    return (f"[orc stage] The user's panel still says you are at: “{me.get('stage')}”, set {int(age / 3600)}h ago. "
+            'If that is no longer true, run `orc stage "<what you do now>"`.')
 
 
 def main():
@@ -139,7 +183,8 @@ def main():
     except (OSError, ValueError):
         state = {}
     reg = registry()
-    name = session_name(state, Path(data.get("transcript_path", "")))
+    my_name, me = my_entry(reg)
+    name = my_name or session_name(state, Path(data.get("transcript_path", "")))
     out = None
 
     if event == "SessionStart":
@@ -153,8 +198,11 @@ def main():
     elif event in ("PostToolUse", "UserPromptSubmit", "Stop"):
         set_mark(state, False, name, reg)
 
-    if event in ("SessionStart", "UserPromptSubmit") and name:
-        msg = inbox_notice(name, state, reg)
+    if me and event in ("SessionStart", "UserPromptSubmit", "Stop"):
+        start_watcher()
+    if event in ("SessionStart", "UserPromptSubmit"):
+        msg = "\n\n".join(filter(None, [inbox_notice(name, state, reg) if name else None,
+                                        stage_notice(me, state) if me else None]))
         if msg:
             out = {"hookSpecificOutput": {"hookEventName": event, "additionalContext": msg}}
 
