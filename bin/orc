@@ -258,21 +258,52 @@ def workspace_surfaces(ws):
     return res
 
 
+def pane_tabs(ws):
+    """{pane: [(surface, selected)]} for every tab of a workspace (browsers too), in tab order."""
+    res, pane = {}, None
+    for line in cmux("tree", "--workspace", ws, check=False).splitlines():
+        if m := re.search(r"pane (\S+)", line):
+            pane = m.group(1)
+            res[pane] = []
+        elif (m := re.search(r"surface (\S+) \[", line)) and pane:
+            res[pane].append((m.group(1), "[selected]" in line))
+    return res
+
+
+def user_input_since(start):
+    """True when the user pressed a key or used the mouse after `start` (macOS idle time); False when unknown."""
+    try:
+        out = subprocess.run(["ioreg", "-c", "IOHIDSystem"], capture_output=True, text=True, timeout=2).stdout
+        return int(re.search(r'"HIDIdleTime" = (\d+)', out).group(1)) / 1e9 < time.time() - start
+    except (OSError, subprocess.TimeoutExpired, AttributeError):
+        return False
+
+
+@contextmanager
+def keep_front(ws):
+    """Leave the tabs the user sees where they were. cmux 0.64 selects a closed tab's neighbour even when another tab
+    was in front, and selects a reordered tab even with --focus false. A tab is selected again by reordering it in
+    place: `surface.focus` would also pull the window into this workspace when the user is in another one."""
+    start = time.time()
+    before = {p: next((s for s, on in tabs if on), None) for p, tabs in pane_tabs(ws).items()}
+    try:
+        yield
+    finally:
+        if not user_input_since(start):  # a click or key during the change may be the user moving on their own
+            for pane, tabs in pane_tabs(ws).items():
+                order = [s for s, _ in tabs]
+                want = before.get(pane)
+                if want in order and (want, True) not in tabs:
+                    i = order.index(want)
+                    cmux("reorder-surface", "--surface", want, *(["--after", order[i - 1]] if i else ["--index", "0"]),
+                         "--focus", "false", check=False)
+
+
 def place_after(ws, surface, last):
-    """Put a tab after another one in its pane, leaving the tab the user is looking at in front."""
-    tabs = workspace_surfaces(ws)
-    pane = next((p for s, p, _ in tabs if s == surface), None)
-    order = [s for s, p, _ in tabs if p == pane]
-    if last not in order or order[order.index(last) + 1:][:1] == [surface]:
-        return
-    selected = re.findall(r"surface (\S+) .*\[selected\]", cmux("tree", "--workspace", ws))
-    cmux("reorder-surface", "--surface", surface, "--after", last, "--focus", "false", check=False)
-    # cmux brings a reordered tab to the front even with --focus false; reordering the old one in place undoes that.
-    others = [s for s in order if s != surface]
-    for i, s in enumerate(others):
-        if s in selected:
-            cmux("reorder-surface", "--surface", s, *(["--after", others[i - 1]] if i else ["--index", "0"]),
-                 "--focus", "false", check=False)
+    """Put a tab after another one in its pane. Call it inside keep_front: cmux brings the moved tab to the front."""
+    order = [s for s, _ in next((t for t in pane_tabs(ws).values() if (surface, False) in t or (surface, True) in t), [])]
+    if last in order and order[order.index(last) + 1:][:1] != [surface]:
+        cmux("reorder-surface", "--surface", surface, "--after", last, "--focus", "false", check=False)
 
 
 # claude flags that take one value as the next argument (`--flag value`).
@@ -418,19 +449,19 @@ def cmd_spawn(a):
     claude = [claude_command(), *child_args(a.claude_args), "-n", name, prompt]
     command = child_command(cwd, claude)
 
-    tabs = workspace_surfaces(ws)
-    pane = next((p for s, p, _ in tabs if s == sf), None)
-    out = cmux("new-surface", "--type", "terminal", "--workspace", ws,
-               *(["--pane", pane] if pane else []), "--command", command, "--focus", "false")
-    surface = new_surface_id(out) or die(f"could not read new surface from: {out}")
-    with registry() as data:
-        orc = data["orcs"][orc_name]
-        last = next((c["surface"] for c in reversed(orc["children"].values())
-                     if c["status"] == "open"), sf)
-        orc["children"][name] = {"role": a.role, "surface": surface, "cwd": cwd, "session": None,
-                                 "status": "open", "stage": None, "args": a.claude_args, "created": now(),
-                                 **({"previous": old} if old else {})}
-    place_after(ws, surface, last)
+    pane = next((p for s, p, _ in workspace_surfaces(ws) if s == sf), None)
+    with keep_front(ws):
+        out = cmux("new-surface", "--type", "terminal", "--workspace", ws,
+                   *(["--pane", pane] if pane else []), "--command", command, "--focus", "false")
+        surface = new_surface_id(out) or die(f"could not read new surface from: {out}")
+        with registry() as data:
+            orc = data["orcs"][orc_name]
+            last = next((c["surface"] for c in reversed(orc["children"].values())
+                         if c["status"] == "open"), sf)
+            orc["children"][name] = {"role": a.role, "surface": surface, "cwd": cwd, "session": None,
+                                     "status": "open", "stage": None, "args": a.claude_args, "created": now(),
+                                     **({"previous": old} if old else {})}
+        place_after(ws, surface, last)
     print(f"{name}: tab opened in {orc_name} ({cwd})")
     remember_session(orc_name, name, wait_for_claude(surface, ws, name))
 
@@ -514,7 +545,8 @@ def cmd_close(a):
         if state == "needs you":
             die(f"{name} is waiting on the user: {state_text(state, live)}; let them answer first")
     # cmux 0.65 refuses to close a tab with a running program unless told to; the checks above have been made.
-    cmux("close-surface", "--force", "--surface", c["surface"], check=False)
+    with keep_front(ws):
+        cmux("close-surface", "--force", "--surface", c["surface"], check=False)
     for _ in range(10):
         tabs = open_tabs()
         if tabs is not None and c["surface"] not in tabs:
@@ -546,8 +578,9 @@ def cmd_resume(a):
     claude = [claude_command(), *child_args(args), "-n", name, "--resume", c["session"]]
     command = child_command(c["cwd"] or os.getcwd(), claude)
     pane = next((p for s, p, _ in workspace_surfaces(ws) if s == sf), None)
-    out = cmux("new-surface", "--type", "terminal", "--workspace", ws,
-               *(["--pane", pane] if pane else []), "--command", command, "--focus", "false")
+    with keep_front(ws):
+        out = cmux("new-surface", "--type", "terminal", "--workspace", ws,
+                   *(["--pane", pane] if pane else []), "--command", command, "--focus", "false")
     surface = new_surface_id(out) or die(f"could not read new surface from: {out}")
     with registry() as data:
         data["orcs"][orc_name]["children"][name].update(

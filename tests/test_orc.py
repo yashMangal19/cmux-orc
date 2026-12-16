@@ -196,7 +196,7 @@ class Close(unittest.TestCase):
                 orc, here=lambda: ("w1", "s1"), registry=lambda: contextlib.nullcontext(data),
                 find_orc=lambda d, ws: ("Shop-Orc", d["orcs"]["Shop-Orc"]), live_child=lambda c: ("idle", {}),
                 session_for_surface=lambda s: {}, transcript_of=lambda s: None, open_tabs=lambda: tabs_after,
-                cmux=lambda *a, **k: self.calls.append(a)), mock.patch.object(orc.time, "sleep"), \
+                cmux=lambda *a, **k: self.calls.append(a) or ""), mock.patch.object(orc.time, "sleep"), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             try:
                 orc.cmd_close(mock.Mock(role="QA", force=False))
@@ -206,9 +206,56 @@ class Close(unittest.TestCase):
 
     def test_closed_only_when_the_tab_is_gone(self):
         self.assertEqual(self.close({"s1": ()}), "closed")
-        self.assertIn("--force", self.calls[0])  # cmux 0.65 keeps a tab with a running program otherwise
+        self.assertIn(["close-surface", "--force"], [list(c[:2]) for c in self.calls])  # cmux 0.65 keeps a tab with a running program otherwise
         self.assertEqual(self.close({"s1": (), "s2": ()}), "open")
         self.assertEqual(self.close(None), "open", "cmux could not be asked")
+
+
+class FrontTab(unittest.TestCase):
+    """cmux selects a closed tab's neighbour, and a reordered tab: the tab the user looks at must come back."""
+
+    def run_in(self, change, front="orc", user_moved=False):
+        tabs = {"p1": ["orc", "a", "b", "c"], "p2": ["web"]}
+        sel = {"p1": front, "p2": "web"}
+        calls = []
+
+        def cmux(*args, **_):
+            calls.append(args)
+            if args[0] == "tree":
+                return "\n".join(f"  pane {p} [focused]\n" + "\n".join(
+                    f'    surface {s} [terminal] "{s}"' + (" [selected]" if sel[p] == s else "") for s in tabs[p])
+                    for p in tabs)
+            if args[0] == "reorder-surface":
+                sel["p1"] = args[2]
+            return ""
+        with mock.patch.object(orc, "cmux", cmux), mock.patch.object(orc, "user_input_since", lambda t: user_moved):
+            with orc.keep_front("w1"):
+                change(tabs, sel)
+        return sel, [c[2:5] for c in calls if c[0] == "reorder-surface"]
+
+    @staticmethod
+    def close(name):
+        def change(tabs, sel):
+            i = tabs["p1"].index(name)
+            tabs["p1"].remove(name)
+            sel["p1"] = tabs["p1"][min(i, len(tabs["p1"]) - 1)]
+        return change
+
+    def test_closing_a_tab_in_the_back_keeps_the_front_tab(self):
+        sel, moves = self.run_in(self.close("b"))
+        self.assertEqual(sel, {"p1": "orc", "p2": "web"})
+        self.assertEqual(moves, [("orc", "--index", "0")])
+
+    def test_a_front_tab_further_right_goes_back_in_place(self):
+        sel, moves = self.run_in(self.close("a"), front="c")
+        self.assertEqual((sel["p1"], moves), ("c", [("c", "--after", "b")]))
+
+    def test_nothing_is_moved_when_the_user_moved_or_nothing_changed(self):
+        self.assertEqual(self.run_in(self.close("b"), user_moved=True), ({"p1": "c", "p2": "web"}, []))
+        self.assertEqual(self.run_in(lambda t, s: None)[1], [])
+
+    def test_a_closed_front_tab_is_not_brought_back(self):
+        self.assertEqual(self.run_in(self.close("orc"))[1], [])
 
 
 class TwoAccounts(unittest.TestCase):
